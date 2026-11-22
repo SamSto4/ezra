@@ -12,6 +12,7 @@ from ezra.code_joe.agents import BUILD_SYSTEM, PLAN_SYSTEM, TEST_SYSTEM
 from ezra.config import LearningConfig, load_limits, load_routing
 from ezra.gateway import Gateway
 from ezra.guardian.tier2 import SYSTEM as GUARDIAN_SYSTEM
+from ezra.learner.retrieval import project_name
 from ezra.pricing import load_pricing
 
 TASKS = ex.load_tasks()
@@ -113,6 +114,10 @@ def test_run_arm_grades_with_hidden_tests_and_records_rows(tmp_path):
     assert saved[0]["task"] == "l04_fix_word_count" and saved[0]["hidden_pass"] is True
     # The hidden tests were removed again: Ezra's worktree never keeps them.
     assert not list((out / "lessons-r1" / "wt").rglob("test_hidden_*.py"))
+    # Every task's project copy has the same folder name, so lessons can transfer between
+    # tasks (they are tagged with that name). A per-task name kept pilot 2's lessons unused.
+    project = out / "lessons-r1" / "projects" / WORD_COUNT.id / ex.FIXTURE_NAME
+    assert project.is_dir() and project_name(str(project)) == "minitext"
     with pytest.raises(ex.core.RunError):  # an arm and run never start twice on old data
         ex.run_arm("lessons", 1, [WORD_COUNT], max_usd=2.0, out_dir=out)
 

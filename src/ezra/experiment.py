@@ -114,6 +114,9 @@ def load_tasks(base: Path = EXPERIMENT_DIR) -> list[TaskSpec]:
     return tasks
 
 
+FIXTURE_NAME = "minitext"
+
+
 def make_project(fixture: Path, dest: Path, overlay: Path | None = None) -> Path:
     """A fresh git repo holding the fixture, optionally with the reference files on top."""
     if dest.exists():
@@ -279,7 +282,10 @@ def run_arm(arm_name: str, run: int, tasks: list[TaskSpec], max_usd: float,
             if remaining < TASK_COST_RANGE[0]:
                 break  # not enough left for even a cheap task
             memory = arm.learn_memory if task.split == "learn" else arm.heldout_memory
-            project = make_project(base / "fixture", data / "projects" / task.id)
+            # Name every copy after the fixture: lessons are tagged with the project folder
+            # name, so a per-task name would keep them from ever reaching another task.
+            project = make_project(base / "fixture",
+                                   data / "projects" / task.id / FIXTURE_NAME)
             env = envelope(task, project, limits, arm,
                            task_cap=min(limits.task_budget_usd, remaining),
                            daily_cap=max(limits.daily_budget_usd, max_usd))

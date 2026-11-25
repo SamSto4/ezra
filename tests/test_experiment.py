@@ -162,6 +162,21 @@ def test_summary_and_paired_difference():
     assert ex.paired_difference(rows, "budget_matched") is None
 
 
+def test_first_time_pass_and_cost_are_measured_too():
+    rows = _rows()
+    for r in rows:  # lessons: cheaper, and never needs a REVISE round; control: one in two does
+        r["reviews"] = 1 if r["arm"] == "lessons" or r["task"] in ("t0", "t2", "t4") else 2
+        r["cost_usd"] = 0.04 if r["arm"] == "lessons" else 0.06
+    s = ex.summarize(rows)
+    assert s["lessons"]["first_pass_rate"] == 1.0 and s["control"]["first_pass_rate"] == 0.6
+    fp = ex.paired_difference(rows, "lessons", measure="first_pass")
+    assert fp["diff"] == pytest.approx(0.4)
+    cost = ex.paired_difference(rows, "lessons", measure="cost")
+    assert cost["diff"] == pytest.approx(-0.02) and cost["ci_high"] < 0
+    # A failed review is not a first-time PASS, whatever the review count.
+    assert not ex.first_pass(dict(verdict="ESCALATE", reviews=1))
+
+
 def test_summary_by_section():
     rows = _rows()
     for r in rows:

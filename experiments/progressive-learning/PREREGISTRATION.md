@@ -79,6 +79,9 @@ task, retire margin 2), and the fixture project. Every arm and run gets its own 
 
 - **Primary:** whether the hidden tests pass, for each held-out task. Guardian's verdict is *not*
   the primary measure, so Ezra isn't graded by its own judge.
+- **Co-primary (added 2026-11-25, see Deviations):** for each held-out task, first-time Guardian
+  PASS (PASS at the first review, with no REVISE) and cost in dollars. Both are paired by (run, task)
+  with the same bootstrap as success (`paired_difference(..., measure="first_pass" | "cost")`).
 - **Secondary:**
   - cost per successful task, and total tokens (input, output, cache read);
   - Guardian PASS rate, and how often a task needed a REVISE or ended in an ESCALATE;
@@ -137,3 +140,12 @@ task, retire margin 2), and the fixture project. Every arm and run gets its own 
   tasks (same four sections, same category split) and a `--label` option so a pilot's results go in
   their own folder. Pilot 2 runs the hard set only. The aim for the main run is a control success
   rate between roughly 30% and 70%, so there is room for learning to help.
+- **2026-11-25, pilots 2 and 3: success still at the ceiling.** Pilot 2 (hard set, 3 arms) and
+  pilot 3 (lessons arm only, after fixing a bug that kept lessons from reaching other tasks)
+  passed every hidden test. Pilot 3 confirmed lessons now transfer (5 lessons, used on all 8
+  held-out tasks) but showed no gain, because success cannot rise above 100%. Two changes, chosen
+  by Sam: (1) tougher hidden tests (a second hidden file, `test_hidden_<id>_tough.py`) on the 10
+  hard tasks in the plan (learn), build and test sections, each case implied by the task's
+  criteria and passed by the reference; (2) first-time PASS and cost become co-primary measures
+  next to hidden success. Before the next full run, a cheap control-only run checks that control
+  now fails roughly 30-70% of hard tasks.

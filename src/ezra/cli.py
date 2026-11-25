@@ -434,16 +434,21 @@ def _cmd_experiment(args: argparse.Namespace) -> int:
                    else "n/a")
             print(f"{arm:15} held-out n={s['n']} runs={s['runs']}  hidden success "
                   f"{s['success_rate']:.0%}  Guardian PASS {s['guardian_pass_rate']:.0%}  "
+                  f"first-time PASS {s['first_pass_rate']:.0%}  "
                   f"mean cost ${s['mean_cost_usd']:.4f}  cost/success {cps}")
         for arm in ("lessons", "budget_matched"):
-            d = ex.paired_difference(rows, arm)
-            if d:
-                print(f"{arm} - control: {d['diff']:+.1%} (95% CI {d['ci_low']:+.1%} to "
-                      f"{d['ci_high']:+.1%}, {d['pairs']} paired tasks)")
+            for measure, label, fmt in (("success", "hidden success", "{:+.1%}"),
+                                        ("first_pass", "first-time PASS", "{:+.1%}"),
+                                        ("cost", "cost per task", "${:+.4f}")):
+                d = ex.paired_difference(rows, arm, measure=measure)
+                if d:
+                    print(f"{arm} - control, {label}: {fmt.format(d['diff'])} (95% CI "
+                          f"{fmt.format(d['ci_low'])} to {fmt.format(d['ci_high'])}, "
+                          f"{d['pairs']} paired tasks)")
         print("\nBy section (learn and held-out together):")
         for section in ex.SECTIONS:
             parts = [f"{arm} {s['success_rate']:.0%} (${s['mean_cost_usd']:.3f}/task, "
-                     f"Guardian PASS {s['guardian_pass_rate']:.0%})"
+                     f"first-time PASS {s['first_pass_rate']:.0%})"
                      for arm, s in ex.summarize(rows, split=None, section=section).items()]
             if parts:
                 print(f"  {section:7} " + " · ".join(parts))

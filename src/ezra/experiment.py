@@ -355,21 +355,37 @@ def summarize(rows: list[dict[str, Any]], split: str | None = "heldout",
         out[arm] = dict(n=len(rs), runs=len({r["run"] for r in rs}),
                         success_rate=wins / len(rs),
                         guardian_pass_rate=sum(r["verdict"] == "PASS" for r in rs) / len(rs),
+                        first_pass_rate=sum(first_pass(r) for r in rs) / len(rs),
                         mean_cost_usd=cost / len(rs),
                         cost_per_success_usd=(cost / wins) if wins else None)
     return out
 
 
+def first_pass(row: dict[str, Any]) -> bool:
+    """Guardian passed the work at its first review, with no REVISE round."""
+    return row.get("verdict") == "PASS" and row.get("reviews", 1) <= 1
+
+
+# What each measure reads from a row. Success and first-time PASS are 0/1; cost is in dollars.
+MEASURES: dict[str, Callable[[dict[str, Any]], float]] = {
+    "success": lambda r: float(r["hidden_pass"]),
+    "first_pass": lambda r: float(first_pass(r)),
+    "cost": lambda r: float(r["cost_usd"]),
+}
+
+
 def paired_difference(rows: list[dict[str, Any]], arm: str, baseline: str = "control",
                       split: str = "heldout", resamples: int = 5000,
-                      seed: int = 0) -> dict[str, float] | None:
-    """Success-rate difference (arm minus baseline) on tasks both ran, paired by run and
-    task, with a 95% percentile bootstrap interval. None if there are no pairs."""
+                      seed: int = 0, measure: str = "success") -> dict[str, float] | None:
+    """Mean difference in one measure (arm minus baseline) on tasks both ran, paired by run
+    and task, with a 95% percentile bootstrap interval. None if there are no pairs."""
+    get = MEASURES[measure]
+
     def key(r):
         return (r["run"], r["task"])
-    a = {key(r): r["hidden_pass"] for r in rows if r["arm"] == arm and r["split"] == split}
-    b = {key(r): r["hidden_pass"] for r in rows if r["arm"] == baseline and r["split"] == split}
-    pairs = [(int(a[k]), int(b[k])) for k in sorted(a.keys() & b.keys())]
+    a = {key(r): get(r) for r in rows if r["arm"] == arm and r["split"] == split}
+    b = {key(r): get(r) for r in rows if r["arm"] == baseline and r["split"] == split}
+    pairs = [(a[k], b[k]) for k in sorted(a.keys() & b.keys())]
     if not pairs:
         return None
     diffs = [x - y for x, y in pairs]

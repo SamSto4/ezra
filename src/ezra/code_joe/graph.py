@@ -43,6 +43,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from ezra.code_joe.agents import Plan, adjudicate, build, make_plan, write_tests
+from ezra.code_joe.quality import is_test_path, lint_issues, weak_assertions
 from ezra.code_joe.sandbox import run_pytest, run_ruff
 from ezra.code_joe.tools import AgentError
 from ezra.code_joe.workspace import Worktree, changed_files, commit_all, create_worktree
@@ -87,6 +88,7 @@ class CodeJoeState(TypedDict, total=False):
     tester_feedback: str
     checks: list[dict]
     missing: list[str]
+    quality: list[str]  # lint in changed files, weak acceptance asserts
     passed: bool
     stopped: Annotated[list[str], operator.add]
     outcome: str
@@ -284,15 +286,22 @@ def build_graph(ctx: Context, checkpointer: Any = None):
                    and not any(criterion_pattern(c.id).search(a.name) for a in acceptance)]
         wants_lint = any(c.check is DeterministicCheck.LINT_CLEAN
                          for c in env.acceptance_criteria)
-        passed = (pytest_run.exit_code == 0 and not missing
+        changed = changed_files(Worktree(repo=Path(env.project_ref).resolve(), path=wt,
+                                         branch=state["branch"],
+                                         base_commit=state["base_commit"]))
+        quality = lint_issues(ruff_run, changed) + weak_assertions(wt, changed)
+        if LoopCounters(**state["counters"]).correction_cycles_used > 0:
+            # Tests are frozen after a REVISE (D-004): only Builder's files can still change.
+            quality = [q for q in quality if not is_test_path(q.split(":", 1)[0])]
+        passed = (pytest_run.exit_code == 0 and not missing and not quality
                   and (ruff_run.exit_code == 0 or not wants_lint))
         failed = [c.name for c in pytest_run.cases if c.outcome in ("failed", "error")]
         store.log_event(env.task_id, "checks_ran", passed=passed,
                         pytest_exit=pytest_run.exit_code, ruff_exit=ruff_run.exit_code,
-                        failed=failed, missing_tests=missing,
+                        failed=failed, missing_tests=missing, quality=quality[:20],
                         cases=len(pytest_run.cases))
         return {"checks": [pytest_run.model_dump(), ruff_run.model_dump()],
-                "missing": missing, "passed": passed}
+                "missing": missing, "quality": quality, "passed": passed}
 
     def adjudicate_node(state: CodeJoeState) -> dict:
         env = _envelope(ctx, state["task_id"])
@@ -310,13 +319,28 @@ def build_graph(ctx: Context, checkpointer: Any = None):
             store.log_event(env.task_id, "adjudicated", fault="code", by="rule",
                             reason="tests are frozen after REVISE")
             return update
-        if not failed and pytest_run.exit_code == 0 and state["missing"]:
-            # Only tests are missing: a known fix, no model call needed.
-            update.update(run_builder=False, run_tester=True, builder_feedback="",
-                          tester_feedback="Add tests for these criteria, named with their "
-                          f"ids: {', '.join(state['missing'])}.")
-            store.log_event(env.task_id, "adjudicated", fault="tests", by="rule",
-                            reason="missing acceptance tests")
+        quality = state.get("quality", [])
+        if not failed and pytest_run.exit_code == 0 and (state["missing"] or quality):
+            # Tests pass but tests are missing, lint fails in changed files or an acceptance
+            # test can't fail: known fixes, sent to whoever wrote the file, no model call.
+            for_tests = [q for q in quality if is_test_path(q.split(":", 1)[0])]
+            for_code = [q for q in quality if q not in for_tests]
+            notes = []
+            if state["missing"]:
+                notes.append("Add tests for these criteria, named with their ids: "
+                             f"{', '.join(state['missing'])}.")
+            if for_tests:
+                notes.append("Fix these problems in your test files:\n"
+                             + "\n".join(f"- {q}" for q in for_tests))
+            update.update(run_builder=bool(for_code), run_tester=bool(notes),
+                          tester_feedback="\n\n".join(notes),
+                          builder_feedback=("All tests pass, but the linter reports these "
+                                            "problems in files you changed. Fix them:\n"
+                                            + "\n".join(f"- {q}" for q in for_code))
+                          if for_code else "")
+            fault = "both" if for_code and notes else ("code" if for_code else "tests")
+            store.log_event(env.task_id, "adjudicated", fault=fault, by="rule",
+                            reason="missing tests or quality findings")
             return update
         gate = _Gate(ctx, state, "adjudicate")
         try:

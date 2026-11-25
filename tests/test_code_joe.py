@@ -162,6 +162,40 @@ def test_missing_test_ids_go_back_to_tester_without_a_model_judgment(env):
     assert not any(c["system"][0]["text"] == ADJUDICATE_SYSTEM for c in gw.client.messages.calls)
 
 
+def test_lint_in_changed_code_goes_back_to_builder_without_a_model_judgment(env):
+    store, envelope, tmp = env
+    out, gw = run(store, tmp, {
+        PLAN_SYSTEM: [message(PLAN_JSON)],
+        BUILD_SYSTEM: [writes("calc.py", "import os\n\n\n" + GOOD), message("done"),
+                       writes("calc.py", GOOD), message("lint fixed")],
+        TEST_SYSTEM: [writes("tests/acceptance/test_calc.py", TESTS), message("done")],
+        GUARDIAN_SYSTEM: [GUARDIAN_PASS],
+    }, envelope.task_id)
+    assert out.outcome == "passed" and out.result.status == "completed"
+    adj = [e for e in store.events_for_task(envelope.task_id) if e["kind"] == "adjudicated"]
+    assert adj[0]["by"] == "rule" and adj[0]["fault"] == "code"
+    assert not any(c["system"][0]["text"] == ADJUDICATE_SYSTEM for c in gw.client.messages.calls)
+    fix = [c for c in gw.client.messages.calls if c["system"][0]["text"] == BUILD_SYSTEM][2]
+    assert "F401" in fix["messages"][0]["content"]
+
+
+def test_weak_acceptance_assert_goes_back_to_tester(env):
+    store, envelope, tmp = env
+    weak = TESTS.replace("assert double(2) == 4", "assert double(2) == 4 or double(2)")
+    out, gw = run(store, tmp, {
+        PLAN_SYSTEM: [message(PLAN_JSON)],
+        BUILD_SYSTEM: [writes("calc.py", GOOD), message("done")],
+        TEST_SYSTEM: [writes("tests/acceptance/test_calc.py", weak), message("done"),
+                      writes("tests/acceptance/test_calc.py", TESTS), message("tightened")],
+        GUARDIAN_SYSTEM: [GUARDIAN_PASS],
+    }, envelope.task_id)
+    assert out.result.status == "completed"
+    adj = [e for e in store.events_for_task(envelope.task_id) if e["kind"] == "adjudicated"]
+    assert adj[0]["by"] == "rule" and adj[0]["fault"] == "tests"
+    fix = [c for c in gw.client.messages.calls if c["system"][0]["text"] == TEST_SYSTEM][2]
+    assert "assert ... or ..." in fix["messages"][0]["content"]
+
+
 def test_never_fixed_means_one_revise_then_escalate_never_a_third_attempt(env):
     store, envelope, tmp = env
     code_fault = json.dumps({"fault": "code", "reason": "wrong", "builder_instructions": "fix",

@@ -13,6 +13,7 @@ Every injected token is paid for on every call that carries it, so retrieval is 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -57,6 +58,39 @@ def select_lessons(store: Store, operation: str, project: str | None,
         chosen.append(lesson)
         used += cost
     return sorted(chosen, key=lambda lsn: lsn.lesson_id)
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+_STOP = frozenset("""a an and are as at be but by can do does for from how i if in is it its
+me my of on or so that the this to was we what when where which who why will with you your
+""".split())
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if w not in _STOP and len(w) > 1}
+
+
+def lessons_for_query(store: Store, query: str, limit: int) -> list[Lesson]:
+    """Active lessons (any operation, any project) most relevant to a free-text query.
+
+    There's no relevance ranking without a model call (task runs pick lessons by operation
+    and project, not by text), so this is a simple deterministic keyword overlap: count the
+    query's words (lowercased, stop words dropped) that appear in the lesson's trigger or
+    text, highest first, ties broken by the usual retrieval rank. Lessons sharing no word
+    are left out. An empty query (or one of only stop words) gives the top `limit` by the
+    usual retrieval rank. Read-only: records no use and logs nothing."""
+    active = sorted(store.lessons(LessonStatus.ACTIVE), key=_rank_key)
+    wanted = _words(query)
+    if not wanted:
+        return active[:limit]
+    scored = [(len(wanted & _words(f"{lsn.trigger} {lsn.text}")), lsn) for lsn in active]
+    ranked = sorted((x for x in scored if x[0] > 0), key=lambda x: -x[0])  # stable
+    return [lsn for _, lsn in ranked[:limit]]
+
+
+def plain_line(lesson: Lesson) -> str:
+    """One lesson as one plain line (no id or header), for a client's own prompt."""
+    return " ".join(f"When {lesson.trigger.rstrip('.')}: {lesson.text}".split())
 
 
 def render(lessons: list[Lesson]) -> str:

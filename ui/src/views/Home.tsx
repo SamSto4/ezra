@@ -14,8 +14,9 @@ function greeting() {
 // Real routes only (D-011: a panel appears only when the department behind it exists).
 const QUICK = [
   { label: "Build something", sub: "Code Joe plans it, Builder and Tester make it, Guardian checks it.",
-    seed: "Add a function to textkit that " },
-  { label: "Ask a question", sub: "A direct answer from Ezra. No task, no code.", seed: "" },
+    hint: "Describe what to build or fix: what it should do, and how you'll know it works…" },
+  { label: "Ask a question", sub: "A direct answer from Ezra. No task, no code.",
+    hint: "Ask Ezra anything…" },
 ];
 
 export function Home({ tasks, onChange, events }: {
@@ -23,6 +24,8 @@ export function Home({ tasks, onChange, events }: {
 }) {
   const working = busyAgents(events);
   const [text, setText] = useState("");
+  // A starter card only changes the hint in the empty box; it never types words for you.
+  const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -76,7 +79,7 @@ export function Home({ tasks, onChange, events }: {
       {!turns.length && (
         <div className="quick">
           {QUICK.map((q) => (
-            <button key={q.label} className="quick-card" onClick={() => { setText(q.seed); input.current?.focus(); }}>
+            <button key={q.label} className="quick-card" onClick={() => { setText(""); setHint(q.hint); input.current?.focus(); }}>
               <strong>{q.label}</strong>
               <span className="muted small">{q.sub}</span>
             </button>
@@ -128,7 +131,7 @@ export function Home({ tasks, onChange, events }: {
 
       <form className="ask" onSubmit={(e) => { e.preventDefault(); send(); }}>
         <label htmlFor="ask" className="sr-only">Ask Ezra</label>
-        <textarea id="ask" ref={input} value={text} rows={1} placeholder="Ask Ezra anything, or describe a change…"
+        <textarea id="ask" ref={input} value={text} rows={1} placeholder={hint ?? "Ask Ezra anything, or describe a change…"}
                   enterKeyHint="send"
                   onChange={(e) => setText(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />

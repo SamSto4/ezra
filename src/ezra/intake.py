@@ -13,6 +13,8 @@ project summary go in the user message, after the cached prefix.
 from __future__ import annotations
 
 import ast
+import base64
+import hashlib
 import json
 import subprocess
 from dataclasses import dataclass, field
@@ -198,6 +200,35 @@ def project_summary(project: Path) -> str:
     return "\n".join(lines)
 
 
+# -- an attached screenshot ----------------------------------------------------------
+
+IMAGE_TYPES = ("image/jpeg", "image/png")
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+IMAGE_NOTE = ("A screenshot is attached to this request. If you route it to \"code\", Code "
+              "Joe will not see the screenshot, so put every detail the task needs from it "
+              "in task_description and the criteria.")
+
+
+@dataclass(frozen=True)
+class Image:
+    """A screenshot sent with a request. The bytes go to the model only; Ezra stores just
+    the hash and size (never the bytes, in texts or events)."""
+    media_type: str
+    data: bytes
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.data).hexdigest()
+
+    def label(self) -> str:
+        return f"{self.media_type} sha256:{self.sha256} bytes:{len(self.data)}"
+
+    def block(self) -> dict:
+        return {"type": "image", "source": {"type": "base64", "media_type": self.media_type,
+                                            "data": base64.b64encode(self.data).decode()}}
+
+
 # -- results ---------------------------------------------------------------------------
 
 
@@ -263,19 +294,34 @@ def system_prompt(with_example: bool = False) -> str:
 
 
 def run_intake(gateway: Gateway, request: str, *, project: Path, limits: Limits,
-               request_id: str | None = None, with_example: bool = False) -> IntakeResult:
+               request_id: str | None = None, with_example: bool = False,
+               image: Image | None = None) -> IntakeResult:
     request_id = request_id or new_id("task")
     system = system_prompt(with_example)
     summary = project_summary(project)
     user_msg = f"{summary}\n\n## Request\n\n{request}"
-    messages: list[dict] = [{"role": "user", "content": user_msg}]
+    context = [("project_summary", summary), ("request", request)]
+    content: str | list[dict] = user_msg
+    if image is not None:
+        # The image goes first (models read images best before the text about them).
+        # Only its hash and size are recorded; the Gateway redacts the bytes from the
+        # stored message too.
+        content = [image.block(), {"type": "text", "text": f"{user_msg}\n\n{IMAGE_NOTE}"}]
+        context.append(("image", image.label()))
+        gateway.store.log_event(request_id, "intake_image", media_type=image.media_type,
+                                sha256=image.sha256, bytes=len(image.data))
+        # TODO(clicker): the screenshot reaches the intake call only. Code Joe's plan and
+        # later steps don't see it, because passing it on would mean persisting the bytes
+        # (TaskEnvelope and the LangGraph checkpoint are both saved). Intake is told to
+        # copy what the task needs from it into the description and criteria instead.
+    messages: list[dict] = [{"role": "user", "content": content}]
     invocations: list[ModelInvocation] = []
 
     for attempt in range(MAX_REPAIRS + 1):
         resp = gateway.call(operation=OPERATION, department=Department.EZRA,
                             system=system, messages=messages, max_tokens=MAX_TOKENS,
                             task_id=request_id,
-                            context=[("project_summary", summary), ("request", request)],
+                            context=context,
                             output_format={"type": "json_schema", "schema": SCHEMA})
         invocations.append(resp.invocation)
         if resp.truncated:

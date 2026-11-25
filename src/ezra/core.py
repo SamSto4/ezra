@@ -38,10 +38,10 @@ from ezra.contracts import (
     TaskStatus,
 )
 from ezra.gateway import Gateway
-from ezra.intake import IntakeResult, run_intake
+from ezra.intake import Image, IntakeResult, run_intake
 from ezra.learner.curator import retire
 from ezra.learner.loop import LearnOutcome, learn_from_task
-from ezra.learner.retrieval import LessonProvider
+from ezra.learner.retrieval import LessonProvider, lessons_for_query
 from ezra.pricing import load_pricing
 from ezra.store import Store
 from ezra.trace import Trace, build_trace
@@ -60,9 +60,11 @@ def open_gateway(store: Store, client: Any = None) -> Gateway:
                    pricing=load_pricing(), client=client)
 
 
-def ask(gateway: Gateway, request: str, project: Path = PLAYGROUND_DIR) -> IntakeResult:
-    """Route a request: answer it, turn it into a task for Code Joe, or explain why not."""
-    return run_intake(gateway, request, project=project, limits=gateway.limits)
+def ask(gateway: Gateway, request: str, project: Path = PLAYGROUND_DIR, *,
+        image: Image | None = None) -> IntakeResult:
+    """Route a request: answer it, turn it into a task for Code Joe, or explain why not.
+    `image` is an optional screenshot the intake call sees (its bytes are never stored)."""
+    return run_intake(gateway, request, project=project, limits=gateway.limits, image=image)
 
 
 def benchmark(kind: str, text: str) -> BenchmarkScore:
@@ -422,6 +424,12 @@ def learn(store: Store, gateway: Gateway, task_id: str,
 
 def list_lessons(store: Store, include_retired: bool = False) -> list[Lesson]:
     return store.lessons(None if include_retired else LessonStatus.ACTIVE)
+
+
+def lesson_context(store: Store, query: str, limit: int = 5) -> list[Lesson]:
+    """The active lessons most relevant to `query`, for a client's own prompt (the Mac app's
+    spoken replies). Read-only: no model call, nothing recorded as used."""
+    return lessons_for_query(store, query, limit)
 
 
 def lesson_history(store: Store, lesson_id: str) -> tuple[Lesson, list[dict[str, Any]]] | None:

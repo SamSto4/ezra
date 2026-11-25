@@ -13,6 +13,8 @@ at once; the UI follows them through the live events stream.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import subprocess
 import threading
@@ -37,7 +39,8 @@ from ezra.gateway import (
     ModelRefusal,
     start_of_local_day,
 )
-from ezra.intake import IntakeError
+from ezra.intake import IMAGE_TYPES, MAX_IMAGE_BYTES, Image, IntakeError
+from ezra.learner.retrieval import plain_line
 from ezra.roster import agent_board, agent_stats, system_view
 from ezra.store import Store
 from ezra.trace import Trace
@@ -59,6 +62,30 @@ class Job:
 
 class AskBody(BaseModel):
     request: str
+    image_base64: str | None = None  # optional screenshot, "image/jpeg" or "image/png"
+    image_media_type: str | None = None
+
+
+def _image(body: AskBody) -> Image | None:
+    """The attached screenshot, checked; HTTP 400 for anything off."""
+    if body.image_base64 is None and body.image_media_type is None:
+        return None
+    if not body.image_base64 or not body.image_media_type:
+        raise HTTPException(400, "Send image_base64 and image_media_type together.")
+    if body.image_media_type not in IMAGE_TYPES:
+        raise HTTPException(400, "image_media_type must be image/jpeg or image/png.")
+    # Check the encoded size first so a huge upload is never decoded.
+    if len(body.image_base64) > (MAX_IMAGE_BYTES // 3 + 1) * 4 + 4:
+        raise HTTPException(400, "The image is over 5 MB.")
+    try:
+        data = base64.b64decode(body.image_base64, validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise HTTPException(400, "image_base64 isn't valid base64.") from e
+    if not data:
+        raise HTTPException(400, "The image is empty.")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(400, "The image is over 5 MB.")
+    return Image(media_type=body.image_media_type, data=data)
 
 
 class RunBody(BaseModel):
@@ -242,9 +269,10 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
     def ask(body: AskBody) -> dict[str, Any]:
         if not body.request.strip():
             raise HTTPException(400, "Ask something first.")
+        image = _image(body)
         store = open_store()
         try:
-            result = core.ask(open_gateway(store), body.request)
+            result = core.ask(open_gateway(store), body.request, image=image)
         except MissingCredentials as e:
             raise HTTPException(503, str(e)) from e
         except BudgetHold as hold:
@@ -328,6 +356,16 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
     def lessons() -> list[dict[str, Any]]:
         found = with_store(lambda s: core.list_lessons(s, include_retired=True))
         return [_dump(x) for x in found]
+
+    # Registered before /api/lessons/{lesson_id}, which would otherwise take "context".
+    @app.get("/api/lessons/context")
+    def lessons_context(q: str = "", limit: int = 5) -> dict[str, Any]:
+        """Active lessons relevant to q, for the Mac app's own prompt. No model call."""
+        if not 1 <= limit <= 10:
+            raise HTTPException(400, "limit must be between 1 and 10.")
+        found = with_store(lambda s: core.lesson_context(s, q, limit))
+        return {"lessons": [{"lesson_id": x.lesson_id, "text": x.text} for x in found],
+                "prompt_text": "\n".join(plain_line(x) for x in found)}
 
     @app.get("/api/lessons/{lesson_id}")
     def lesson(lesson_id: str) -> dict[str, Any]:

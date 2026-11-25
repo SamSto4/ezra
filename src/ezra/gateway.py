@@ -16,6 +16,8 @@ Nothing here ever logs the API key or request headers.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import math
 import threading
@@ -185,7 +187,7 @@ class Gateway:
             prompt_name=name, prompt_version=f"{name}@{system_sha[:10]}",
             context=[ContextRef(label=label, chars=len(text), sha=self.store.put_text(text))
                      for label, text in (context or [])],
-            message_hashes=[self.store.put_text(_to_json(m)) for m in messages])
+            message_hashes=[self.store.put_text(_to_json(redact_images(m))) for m in messages])
 
     def _call_reserved(self, shared, route, operation, department, task_id, input_tokens,
                        max_tokens, worst, attribution) -> GatewayResponse:
@@ -238,8 +240,10 @@ class Gateway:
             return self.client.beta.messages.count_tokens(**shared).input_tokens
         except anthropic.APIError:
             # Counting failed: estimate high (2 characters per token) rather than skip the check.
-            text = json.dumps([shared["system"], shared["messages"]], default=str)
-            return math.ceil(len(text) / 2)
+            msgs = [redact_images(m) for m in shared["messages"]]
+            text = json.dumps([shared["system"], msgs], default=str)
+            return math.ceil(len(text) / 2) + IMAGE_TOKEN_GUESS * _count_images(
+                shared["messages"])
 
     def _check_and_reserve(self, *, task_id: str | None, operation: str, model: str,
                            worst: float, caps: tuple[float, float], approval_id: str | None,
@@ -361,6 +365,41 @@ class Gateway:
                              input_tokens=inv.input_tokens, output_tokens=inv.output_tokens,
                              cache_read_tokens=inv.cache_read_tokens,
                              cost_usd=inv.actual_cost_usd, latency_ms=inv.latency_ms)
+
+
+IMAGE_TOKEN_GUESS = 2000  # a screenshot is roughly 1,600 tokens; estimate high
+
+
+def _is_image(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") == "image" and \
+        isinstance(block.get("source"), dict) and block["source"].get("type") == "base64"
+
+
+def _image_blocks(message: Any) -> list[dict[str, Any]]:
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if _is_image(b)] if isinstance(content, list) else []
+
+
+def _count_images(messages: list[Any]) -> int:
+    return sum(len(_image_blocks(m)) for m in messages)
+
+
+def redact_images(message: Any) -> Any:
+    """The message with each base64 image replaced by its sha256 and size, so image bytes
+    are never written to the texts table. Messages without images come back unchanged
+    (the same object), so their hashes don't change."""
+    if not _image_blocks(message):
+        return message
+    content = []
+    for block in message["content"]:
+        if _is_image(block):
+            raw = base64.b64decode(block["source"]["data"])
+            block = {**block, "source": {"type": "redacted",
+                                         "media_type": block["source"].get("media_type"),
+                                         "sha256": hashlib.sha256(raw).hexdigest(),
+                                         "bytes": len(raw)}}
+        content.append(block)
+    return {**message, "content": content}
 
 
 def _to_json(obj: Any) -> str:

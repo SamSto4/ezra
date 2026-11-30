@@ -498,3 +498,20 @@ class PlanItem(_Model):
                 raise ValueError("end must be after start (overnight events aren't supported "
                                  "yet)")
         return self
+
+
+class Note(_Model):
+    """A free-text note. Stored exactly as written; a summary feature comes later."""
+
+    id: str = Field(default_factory=lambda: new_id("note"))
+    title: str = ""
+    text: str = Field(min_length=1)
+    source: PlanSource = PlanSource.YOU
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> Note:
+        if not self.text.strip():
+            raise ValueError("a note can't be blank")
+        return self

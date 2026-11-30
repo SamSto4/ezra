@@ -1,7 +1,7 @@
 """Turn a short phrase into a PlanItem, with fixed rules and no model call.
 
-    "remind me I have the dentist on Tuesday at 4 pm"  -> event, Tuesday, 16:00, "Dentist"
-    "gym tomorrow 6:30pm for 90 min"                    -> event, tomorrow, 18:30-20:00
+    "remind me I have the dentist on Tuesday at 4 pm"  -> event, Tuesday, 16:00, "the dentist"
+    "gym tomorrow 6:30pm for 90 min"                    -> event, tomorrow, 18:30-20:00, "gym"
     "karate tuesday 4:30-6pm"                           -> event, Tuesday, 16:30-18:00
     "remind me to call mom tomorrow"                    -> reminder, tomorrow
     "buy protein powder"                                -> task, no date
@@ -18,6 +18,8 @@ The rules (also in docs/decisions.md D-017):
   time evening). A time with no date means today.
 - "for 90 min" / "for 1.5 hours" / "for an hour" sets the end from the start.
 - No end time is invented: "at 4 pm" stores start 16:00 and end None.
+- The title is the user's own words, exactly: only the date, time and "remind me ..." parts
+  are cut out. No capitalising, no dropped articles, inner spacing kept.
 """
 
 from __future__ import annotations
@@ -77,13 +79,18 @@ _DURATION = re.compile(
     r"(?:m|mins?|minutes?))?|(?P<m>\d+)\s*(?:m|mins?|minutes?)|(?P<one>an|one)\s+hour|"
     r"(?P<half>half\s+an\s+hour))\b", _I)
 
-# Leading articles go ("the dentist" -> "Dentist"); a leading "on" or "at" stays ("on call").
-_EDGE_WORDS = re.compile(r"^(?:(?:the|a|an)\s+)+|"
-                         r"(?:\s+(?:on|at|for|from|by|and|,|-))+$", _I)
+# Connector words left dangling where a date or time was cut out ("dentist on", "gym at").
+_EDGE_WORDS = re.compile(r"(?:\s+(?:on|at|for|from|by|and))+$", _I)
 
 
 def _cut(text: str, m: re.Match) -> str:
-    return text[:m.start()] + " " + text[m.end():]
+    """Remove a matched date/time phrase. Only the seam is tidied (to one space): the user's
+    own spacing elsewhere is kept exactly."""
+    left, right = text[:m.start()], text[m.end():]
+    if not left.strip() or not right.strip():
+        return left.rstrip() + right.lstrip() if left.strip() else right.lstrip()
+    joiner = "" if right.lstrip()[:1] in ".,;:!?)" else " "
+    return left.rstrip() + joiner + right.lstrip()
 
 
 def _next_weekday(today: dt.date, weekday: int, allow_today: bool) -> dt.date:
@@ -191,11 +198,14 @@ def _find_duration(text: str) -> tuple[str, int | None]:
 
 
 def _title(text: str) -> str:
-    t = re.sub(r"\s+", " ", text).strip(" \t.,;:!-–—")
+    """What's left after the date, time and "remind me" parts are cut: the user's own words,
+    exactly. Only whitespace, commas and dashes at the two ends, and a connector word left
+    dangling by a cut, are removed. No capitalising, no dropped articles."""
+    t = text.strip(" \t\n,;:-–—")
     prev = None
     while prev != t:
-        prev, t = t, _EDGE_WORDS.sub("", t).strip(" \t.,;:!-–—")
-    return t[:1].upper() + t[1:]
+        prev, t = t, _EDGE_WORDS.sub("", t).strip(" \t\n,;:-–—")
+    return t
 
 
 def parse_plan(text: str, today: dt.date, source: PlanSource = PlanSource.YOU) -> PlanItem:

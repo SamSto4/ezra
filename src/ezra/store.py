@@ -22,6 +22,7 @@ from ezra.contracts import (
     Lesson,
     LessonStatus,
     ModelInvocation,
+    Note,
     PlanItem,
     StandardDepartmentResult,
     TaskEnvelope,
@@ -143,6 +144,12 @@ CREATE TABLE IF NOT EXISTS plan_items (
     record      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_items(date, start);
+CREATE TABLE IF NOT EXISTS notes (
+    id          TEXT PRIMARY KEY,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    record      TEXT NOT NULL
+);
 """
 
 
@@ -622,3 +629,33 @@ class Store(metaclass=_ThreadSafe):
             self.conn.execute("DELETE FROM plan_items WHERE id=?", (item_id,))
             self._plan_event("plan_removed", id=item_id, title=item.title)
         return item
+
+    # -- notes (Ezra Studio) -------------------------------------------------
+    # Free-text notes, newest first. Like plan items, each change writes an event row in the
+    # same transaction (note_added / note_removed).
+
+    def add_note(self, note: Note) -> Note:
+        with self.conn:
+            self.conn.execute("INSERT INTO notes (id, created_at, updated_at, record) "
+                              "VALUES (?, ?, ?, ?)", (note.id, _ts(note.created_at),
+                                                     _ts(note.updated_at), note.model_dump_json()))
+            self._plan_event("note_added", id=note.id, title=note.title, source=note.source)
+        return note
+
+    def get_note(self, note_id: str) -> Note | None:
+        row = self.conn.execute("SELECT record FROM notes WHERE id=?", (note_id,)).fetchone()
+        return Note.model_validate_json(row["record"]) if row else None
+
+    def notes(self, limit: int = 200) -> list[Note]:
+        rows = self.conn.execute("SELECT record FROM notes ORDER BY created_at DESC, id LIMIT ?",
+                                 (limit,)).fetchall()
+        return [Note.model_validate_json(r["record"]) for r in rows]
+
+    def delete_note(self, note_id: str) -> Note:
+        note = self.get_note(note_id)
+        if note is None:
+            raise KeyError(f"No note '{note_id}'")
+        with self.conn:
+            self.conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+            self._plan_event("note_removed", id=note_id, title=note.title)
+        return note

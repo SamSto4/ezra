@@ -63,7 +63,7 @@ export function AgentsView({ tick, events, onChange }: { tick: number; events: E
           <h1 className="page-title">Your agents</h1>
           <p className="page-sub">Pick an agent to see where it stands on each task, and step in when it needs you.</p>
         </div>
-        <a className="btn primary" href="#/home">Give Ezra something to do</a>
+        <a className="btn primary" href="#/overview">Give Ezra something to do</a>
       </div>
       {error && <p className="error" style={{ marginBottom: 12 }}>{error}</p>}
 

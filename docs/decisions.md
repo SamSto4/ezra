@@ -386,7 +386,7 @@ Step 1 of the user's approved "one brain, three fronts" plan. The web app and Cl
 
 **What it stores:** `PlanItem` (in `contracts.py`): an event, task or reminder with a title, an optional date, optional start and end times, a done flag, who added it (`you`, `ezra` or `clicker`) and a note. Rows live in the `plan_items` table. Every add, change and delete also writes an event (`plan_added`, `plan_updated`, `plan_removed`), in the same transaction.
 
-**Stored exactly as entered:** dates and times are local wall-clock values with no time zone conversion. No end time is made up: "dentist at 4 pm" saves start 16:00 and end empty.
+**Stored exactly as entered:** dates and times are local wall-clock values with no time zone conversion. No end time is made up: "dentist at 4 pm" saves start 16:00 and end empty. The title is the user's own words: only the date, the time and the "remind me …" part are cut out, with no capitalising, no dropped words and inner spacing kept ("remind me I have the dentist …" gives "the dentist").
 
 **Clashes:** two events on the same day whose times overlap. Times are half-open, so 16:00–17:00 and 17:00–18:00 are back to back, not a clash. An event with no end counts as one hour, for the check only, and the clash says so. Tasks, reminders, untimed events and done items never clash. A clash is reported; it doesn't block saving.
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, subscribe, type EzraEvent, type Status, type SystemInfo, type TaskSummary } from "./api";
 import { Sidebar } from "./components/Sidebar";
+import { TopNav } from "./components/TopNav";
 import { Home } from "./views/Home";
 import { TaskView } from "./views/TaskView";
 import { TasksView } from "./views/TasksView";
@@ -9,10 +10,15 @@ import { ApprovalsView } from "./views/ApprovalsView";
 import { AgentsView } from "./views/AgentsView";
 import { SystemView } from "./views/SystemView";
 import { LessonsView } from "./views/LessonsView";
+import { StudioView } from "./views/StudioView";
 import { ActivityPanel } from "./components/ActivityPanel";
 
+// Two spaces in one app. "Notes & Planner" (plan, notes) is where Ezra Studio opens;
+// "Agents" holds the coding agents' views, unchanged in behaviour.
 export type Route =
-  | { view: "home" }
+  | { view: "plan" }
+  | { view: "notes" }
+  | { view: "overview" }
   | { view: "tasks" }
   | { view: "approvals" }
   | { view: "agents" }
@@ -20,11 +26,16 @@ export type Route =
   | { view: "lessons" }
   | { view: "task"; id: string };
 
-function parseHash(): Route {
-  const h = window.location.hash.replace(/^#\/?/, "");
+export type Space = "studio" | "agents";
+export const spaceOf = (r: Route): Space => (r.view === "plan" || r.view === "notes" ? "studio" : "agents");
+
+const SIMPLE = ["plan", "notes", "overview", "tasks", "approvals", "agents", "system", "lessons"] as const;
+
+export function parseHash(hash = window.location.hash): Route {
+  const h = hash.replace(/^#\/?/, "");
   if (h.startsWith("task/")) return { view: "task", id: h.slice(5) };
-  if (h === "tasks" || h === "approvals" || h === "agents" || h === "system" || h === "lessons") return { view: h };
-  return { view: "home" };
+  // "#/home" is what the Mac launcher opens: it lands on Notes & Planner.
+  return (SIMPLE as readonly string[]).includes(h) ? { view: h as (typeof SIMPLE)[number] } : { view: "plan" };
 }
 
 export function go(route: Route) {
@@ -32,7 +43,7 @@ export function go(route: Route) {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<Route>(parseHash);
+  const [route, setRoute] = useState<Route>(() => parseHash());
   const [status, setStatus] = useState<Status | null>(null);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [events, setEvents] = useState<EzraEvent[]>([]);
@@ -40,6 +51,7 @@ export default function App() {
   const [online, setOnline] = useState(true);
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  const space = spaceOf(route);
 
   useEffect(() => {
     // Crossfade between views (View Transitions API), instant where unsupported.
@@ -50,6 +62,7 @@ export default function App() {
       if (doc.startViewTransition && !reduce) doc.startViewTransition(() => flushSync(() => setRoute(next)));
       else setRoute(next);
       document.querySelector(".main")?.scrollTo({ top: 0 });
+      window.scrollTo({ top: 0 });
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -95,21 +108,31 @@ export default function App() {
   const bump = () => setTick((n) => n + 1);
 
   return (
-    <div className={`shell ${route.view === "agents" ? "wide" : ""}`}>
-      <Sidebar route={route} status={status} online={online} />
-      <main className="main"><div className="main-inner">
-        {route.view === "home" && <Home tasks={tasks} onChange={bump} tick={tick} events={events}
-                                         cacheSaved={system?.cache_saved_usd ?? null} />}
-        {route.view === "tasks" && <TasksView tasks={tasks} />}
-        {route.view === "agents" && <AgentsView tick={tick} events={events} onChange={bump} />}
-        {route.view === "system" && <SystemView system={system} status={status} />}
-        {route.view === "lessons" && <LessonsView tick={tick} onChange={bump} />}
-        {route.view === "approvals" && <ApprovalsView tick={tick} onChange={bump} />}
-        {route.view === "task" && <TaskView id={route.id} tick={tick} onChange={bump} system={system} />}
-      </div></main>
-      <aside className="rail" hidden={route.view === "agents"}>
-        <ActivityPanel events={events} tasks={tasks} />
-      </aside>
+    <div className={`app space-${space}`}>
+      <a className="skip" href="#content">Skip to content</a>
+      <TopNav space={space} status={status} online={online} />
+      {space === "studio" ? (
+        <main className="studio" id="content">
+          <StudioView tab={route.view === "notes" ? "notes" : "plan"} tick={tick} />
+        </main>
+      ) : (
+        <div className={`shell ${route.view === "agents" ? "wide" : ""}`}>
+          <Sidebar route={route} status={status} online={online} />
+          <main className="main" id="content"><div className="main-inner">
+            {route.view === "overview" && <Home tasks={tasks} onChange={bump} tick={tick} events={events}
+                                                 cacheSaved={system?.cache_saved_usd ?? null} />}
+            {route.view === "tasks" && <TasksView tasks={tasks} />}
+            {route.view === "agents" && <AgentsView tick={tick} events={events} onChange={bump} />}
+            {route.view === "system" && <SystemView system={system} status={status} />}
+            {route.view === "lessons" && <LessonsView tick={tick} onChange={bump} />}
+            {route.view === "approvals" && <ApprovalsView tick={tick} onChange={bump} />}
+            {route.view === "task" && <TaskView id={route.id} tick={tick} onChange={bump} system={system} />}
+          </div></main>
+          <aside className="rail" hidden={route.view === "agents"}>
+            <ActivityPanel events={events} tasks={tasks} />
+          </aside>
+        </div>
+      )}
     </div>
   );
 }

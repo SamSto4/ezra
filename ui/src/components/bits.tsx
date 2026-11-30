@@ -1,20 +1,14 @@
 import { useRef, type CSSProperties, type ReactNode } from "react";
 import type { Verdict } from "../api";
 
+/** Ezra's app icon: a serif "e" on yellow with hand-drawn corners (Ezra Design Board). */
 export function Star({ size = 28 }: { size?: number }) {
-  // Ezra's four-point star mark.
-  return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden className="star">
-      <defs>
-        <linearGradient id="starg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#b9d2ff" />
-          <stop offset="1" stopColor="#5b84ff" />
-        </linearGradient>
-      </defs>
-      <path d="M16 1 C17 11 21 15 31 16 C21 17 17 21 16 31 C15 21 11 17 1 16 C11 15 15 11 16 1 Z"
-            fill="url(#starg)" />
-    </svg>
-  );
+  return <span className="app-mark" style={{ "--mark": `${size}px` } as CSSProperties} aria-hidden>e</span>;
+}
+
+/** The lowercase "ezra" wordmark. */
+export function Wordmark() {
+  return <span className="wordmark">ezra</span>;
 }
 
 const VERDICT_WORD: Record<string, string> = {

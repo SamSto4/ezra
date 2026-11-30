@@ -177,6 +177,42 @@ export interface AskResult {
   cost_usd: number;
 }
 
+export type PlanKind = "event" | "task" | "reminder";
+
+export interface PlanItem {
+  id: string;
+  kind: PlanKind;
+  title: string;
+  date: string | null;   // "2026-12-01", local
+  start: string | null;  // "16:00:00", local
+  end: string | null;
+  done: boolean;
+  source: "you" | "ezra" | "clicker";
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlanClash {
+  first: PlanItem;
+  second: PlanItem;
+  date: string;
+  start: string;  // the overlap window
+  end: string;
+  assumed_end: string[];  // ids of items whose end was assumed (no end time given)
+}
+
+export interface PlanSaved { item: PlanItem; clashes: PlanClash[] }
+
+export interface Note {
+  id: string;
+  title: string;
+  text: string;
+  source: "you" | "ezra" | "clicker";
+  created_at: string;
+  updated_at: string;
+}
+
 export interface EzraEvent {
   id: number;
   task_id: string | null;
@@ -221,6 +257,16 @@ export const api = {
   resume: (id: string) => post<Job>(`/api/tasks/${id}/resume`),
   review: (id: string) => post<Job>(`/api/tasks/${id}/review`),
   abandon: (id: string) => post<unknown>(`/api/tasks/${id}/abandon`),
+  plan: (start: string, days: number) =>
+    call<{ items: PlanItem[]; clashes: PlanClash[] }>(`/api/plan?start=${start}&days=${days}`),
+  planClashes: () => call<PlanClash[]>("/api/plan/clashes"),
+  notes: () => call<Note[]>("/api/notes"),
+  noteAdd: (text: string, title = "") => post<Note>("/api/notes", { text, title }),
+  noteRemove: (id: string) => call<{ removed: Note }>(`/api/notes/${id}`, { method: "DELETE" }),
+  planAdd: (body: { text: string } | Partial<PlanItem>) => post<PlanSaved>("/api/plan", body),
+  planUpdate: (id: string, changes: Partial<PlanItem>) =>
+    call<PlanSaved>(`/api/plan/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
+  planRemove: (id: string) => call<{ removed: PlanItem }>(`/api/plan/${id}`, { method: "DELETE" }),
   answer: (approvalId: string, approved: boolean, extendUsd?: number) =>
     post<Job>(`/api/approvals/${approvalId}`, { approved, extend_usd: extendUsd ?? null }),
 };

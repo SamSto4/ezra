@@ -1,10 +1,10 @@
 import type { Status } from "../api";
 import { usd } from "../api";
 import type { Route } from "../App";
-import { Meter, Star } from "./bits";
+import { Meter } from "./bits";
 
 const NAV: { view: Route["view"]; label: string; icon: string }[] = [
-  { view: "home", label: "Home", icon: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" },
+  { view: "overview", label: "Overview", icon: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" },
   { view: "agents", label: "Agents", icon: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0" },
   { view: "tasks", label: "Tasks", icon: "M4 6h16M4 12h16M4 18h10" },
   { view: "approvals", label: "Approvals", icon: "M5 12.5l4 4L19 7" },
@@ -17,11 +17,7 @@ export function Sidebar({ route, status, online }:
   const active = route.view === "task" ? "tasks" : route.view;
   const busy = status?.running.length ?? 0;
   return (
-    <nav className="sidebar" aria-label="Main">
-      <a className="brand" href="#/home" aria-label="Ezra home">
-        <Star size={30} />
-        <span className="brand-name">Ezra</span>
-      </a>
+    <nav className="sidebar" aria-label="Agents">
       <ul className="nav">
         {NAV.map((n) => (
           <li key={n.view}>

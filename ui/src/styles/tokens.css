@@ -1,0 +1,88 @@
+/* Ezra Design Board: every colour, font, radius, shadow and timing the UI uses.
+   Swap this one file to re-theme the app. Components reference only the semantic
+   names in the second block, never the raw palette. */
+
+:root {
+  /* ---- Palette (Ezra Design Board) ---- */
+  --yellow: #ffd23f;        /* brand fill. Ink on yellow, or yellow on ink/indigo. Never yellow text on white. */
+  --ink: #111113;           /* text, dark surfaces */
+  --paper: #ffffff;         /* background */
+  --indigo: #3b3b98;        /* links, AI moments */
+  --indigo-hover: #26266b;
+  --indigo-mist: #e6e6f5;   /* Ezra bubbles, soft buttons */
+  --butter: #fff4c7;        /* highlights */
+  --mist: #f4f4f6;          /* cards, inputs */
+  --slate: #5e5e66;         /* secondary text */
+  --border: #e4e4e8;
+  --divider: #ededf0;
+  --red: #c62828;           /* errors, destructive (AA on white) */
+  --green: #1f7a4d;         /* done, passed (AA on white) */
+  --amber: #8a5a00;         /* warnings as text (AA on white) */
+  --amber-fill: #fff0cc;    /* warning surfaces */
+
+  /* ---- Type ---- */
+  --font-display: "Fraunces Variable", Fraunces, Georgia, serif;   /* logo + headlines only */
+  --font-body: "Inter Variable", Inter, system-ui, -apple-system, sans-serif;
+  --display-axes: "opsz" 144, "SOFT" 0, "WONK" 1;
+  --display-axes-h2: "opsz" 72, "SOFT" 0, "WONK" 1;
+  --text-h1: 900 40px/1.05 var(--font-display);
+  --text-h2: 700 24px/1.15 var(--font-display);
+  --text-body: 400 16px/1.5 var(--font-body);
+  --text-label: 600 13px/1.3 var(--font-body);
+  --text-caption: 500 12px/1.3 var(--font-body);
+
+  /* ---- Shape & depth ---- */
+  --radius-pill: 999px;
+  --radius-card: 20px;
+  --radius-sheet: 32px;
+  --radius-sm: 10px;
+  --radius-icon: 30px 26px 32px 24px;     /* the hand-drawn app-icon corners */
+  --radius-bubble-user: 30px 26px 8px 30px;
+  --radius-bubble-ezra: 26px 30px 30px 8px;
+  --stroke: 1.5px;
+  --stroke-bold: 2.5px;
+  --shadow-comic: 5px 5px 0 var(--ink);
+  --shadow-comic-yellow: 5px 5px 0 var(--yellow);
+  --shadow-soft: 0 10px 30px -12px rgba(17, 17, 19, 0.18);
+  --focus-ring: 0 0 0 3px var(--paper), 0 0 0 5px var(--indigo);
+
+  /* ---- Sizes ---- */
+  --control-h: 48px;
+  --send-size: 44px;
+
+  /* ---- Motion ---- */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --dur-press: 140ms;
+  --dur-ui: 200ms;
+  --dur-toast: 400ms;
+
+  /* ---- Semantic roles (what components use) ---- */
+  --bg: var(--paper);
+  --surface: var(--paper);
+  --surface-raised: var(--paper);
+  --surface-sunken: var(--mist);
+  --surface-hover: var(--mist);
+  --text: var(--ink);
+  --text-2: #3a3a40;
+  --muted: var(--slate);
+  --line: var(--border);
+  --line-soft: var(--divider);
+  --line-strong: #c9c9d0;
+  --primary: var(--indigo);            /* links, selection, focus */
+  --primary-hover: var(--indigo-hover);
+  --on-primary: var(--paper);
+  --brand: var(--yellow);              /* primary buttons, live state fills */
+  --on-brand: var(--ink);
+  --live-fill: var(--yellow);          /* "working right now": always a fill */
+  --live-ink: var(--ink);              /* text/strokes that mark "live" */
+  --ok: var(--green);
+  --bad: var(--red);
+  --warn: var(--amber);
+  --warn-fill: var(--amber-fill);
+  --highlight: var(--butter);
+  --soft: var(--indigo-mist);
+  --scrim: rgba(17, 17, 19, 0.55);
+
+  color-scheme: light;
+}

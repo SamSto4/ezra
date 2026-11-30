@@ -21,3 +21,7 @@ standards/private/
 ui/node_modules/
 ui/dist/
 *.tsbuildinfo
+
+# Playwright output
+ui/test-results/
+ui/playwright-report/

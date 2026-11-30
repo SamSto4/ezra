@@ -32,7 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ezra import core, planner
-from ezra.contracts import PlanItem, PlanKind, PlanSource
+from ezra.contracts import Note, PlanItem, PlanKind, PlanSource
 from ezra.gateway import (
     BudgetHold,
     Gateway,
@@ -50,6 +50,10 @@ from ezra.trace import Trace
 CLIENT_HEADER = "x-ezra-client"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "testserver"}
 UI_DIST = Path(__file__).resolve().parents[2] / "ui" / "dist"
+# Everything the UI loads comes from this server: no CDNs, no web fonts, no inline scripts.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+       "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+       "form-action 'self'; frame-ancestors 'none'")
 
 
 @dataclass
@@ -122,6 +126,13 @@ class PlanPatch(BaseModel):
     note: str | None = None
 
 
+class NoteBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    text: str
+    title: str = ""
+    source: PlanSource = PlanSource.YOU
+
+
 class AnswerBody(BaseModel):
     approved: bool
     extend_usd: float | None = None
@@ -175,7 +186,10 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
             return JSONResponse({"detail": "Ezra only answers on localhost."}, 403)
         if request.method not in ("GET", "HEAD") and not request.headers.get(CLIENT_HEADER):
             return JSONResponse({"detail": f"Missing {CLIENT_HEADER} header."}, 403)
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     def with_store(fn: Callable[[Store], Any]) -> Any:
         store = open_store()
@@ -502,6 +516,29 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
             return {"removed": _dump(with_store(lambda s: s.delete_plan_item(item_id)))}
         except KeyError as e:
             raise HTTPException(404, f"No plan item '{item_id}'.") from e
+
+    # -- notes (Ezra Studio) ------------------------------------------------------------
+
+    @app.get("/api/notes")
+    def notes(limit: int = 200) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 1000:
+            raise HTTPException(400, "limit must be between 1 and 1000.")
+        return [_dump(n) for n in with_store(lambda s: s.notes(limit))]
+
+    @app.post("/api/notes", status_code=201)
+    def note_add(body: NoteBody) -> dict[str, Any]:
+        try:
+            note = Note(**body.model_dump())
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return _dump(with_store(lambda s: s.add_note(note)))
+
+    @app.delete("/api/notes/{note_id}")
+    def note_delete(note_id: str) -> dict[str, Any]:
+        try:
+            return {"removed": _dump(with_store(lambda s: s.delete_note(note_id)))}
+        except KeyError as e:
+            raise HTTPException(404, f"No note '{note_id}'.") from e
 
     # -- the built UI, if present ---------------------------------------------------------
 

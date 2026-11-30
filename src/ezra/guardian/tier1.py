@@ -37,6 +37,14 @@ class Tier1Outcome:
     findings: list[Finding] = field(default_factory=list)
     pending_inspection: list[str] = field(default_factory=list)  # criterion ids for Tier 2
     blocking_ids: set[str] = field(default_factory=set)  # critical + major criterion ids
+    # Test-verified criteria with no acceptance test at all. Only Tester writes those, and
+    # Tester doesn't run after a REVISE, so Builder can't fix them (D-018).
+    untested: list[str] = field(default_factory=list)
+
+    def blocked_corrections(self) -> list[str]:
+        """Blocking criteria a REVISE can't fix, as lines for the verdict (D-018)."""
+        return [f"{cid} has no acceptance test, and only Tester may write tests/acceptance/"
+                for cid in self.untested if cid in self.blocking_ids]
 
     @property
     def short_circuit(self) -> bool:
@@ -70,12 +78,16 @@ def _run_broken(run: CommandRun, ok_codes: set[int]) -> bool:
     return run.timed_out or run.exit_code is None or run.exit_code not in ok_codes
 
 
+def _acceptance_cases(c: AcceptanceCriterion, pytest_run: CommandRun) -> list:
+    pat = criterion_pattern(c.id)
+    return [t for t in pytest_run.cases if is_acceptance_case(t.name) and pat.search(t.name)]
+
+
 def _eval_test_criterion(c: AcceptanceCriterion, pytest_run: CommandRun | None) -> CriterionResult:
     if pytest_run is None or _run_broken(pytest_run, PYTEST_OK):
         return CriterionResult(criterion_id=c.id, status=CriterionStatus.CANNOT_VERIFY,
                                evidence="no usable pytest run")
-    pat = criterion_pattern(c.id)
-    cases = [t for t in pytest_run.cases if is_acceptance_case(t.name) and pat.search(t.name)]
+    cases = _acceptance_cases(c, pytest_run)
     if not cases:
         return CriterionResult(criterion_id=c.id, status=CriterionStatus.CANNOT_VERIFY,
                                evidence=f"no acceptance test name references {c.id}")
@@ -141,9 +153,17 @@ def run_tier1(envelope: TaskEnvelope, result: StandardDepartmentResult) -> Tier1
                 message=f"{cmd} run did not complete normally ({why})"))
 
     # --- criteria code can decide -----------------------------------------
+    # An acceptance file that failed to import hides its test names. That is often Builder's
+    # code (a wrong name), so "no test" can't be told apart from "can't load" there.
+    acceptance_unloadable = pytest_run is not None and any(
+        t.outcome == "error" and "::" not in t.name and is_acceptance_case(t.name)
+        for t in pytest_run.cases)
     for c in envelope.acceptance_criteria:
         if c.verification is Verification.TEST:
             outcome.criteria_results.append(_eval_test_criterion(c, pytest_run))
+            if (pytest_run is not None and not _run_broken(pytest_run, PYTEST_OK)
+                    and not acceptance_unloadable and not _acceptance_cases(c, pytest_run)):
+                outcome.untested.append(c.id)
         elif c.verification is Verification.DETERMINISTIC:
             outcome.criteria_results.append(_eval_deterministic(c, result))
         else:

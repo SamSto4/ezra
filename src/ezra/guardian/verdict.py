@@ -2,6 +2,10 @@
 
 Rules are evaluated top to bottom; the first match wins. No model calls happen here, so the
 same inputs always give the same verdict, and every row is unit tested.
+
+D-018 added three things: rule 10 (Guardian's own review failed), minor findings that need
+the user's input become notes instead of row 2 escalations, and a REVISE whose fix Builder
+isn't allowed to make escalates through rows 4, 6 or 8 at once.
 """
 
 from __future__ import annotations
@@ -33,6 +37,12 @@ class VerdictInput:
     pending: frozenset[str] = frozenset()
     correction_budget_left: bool = True
     authorization_unresolved: bool = False
+    # D-018: why Guardian's own review couldn't run (API error, cut off, bad answer). The work
+    # was never judged, so the task goes back to the user with it kept (rule 10).
+    review_error: str | None = None
+    # D-018: corrections Builder isn't allowed to carry out (they touch acceptance tests or
+    # test configuration). A REVISE would only burn the one correction cycle, so it escalates.
+    blocked_corrections: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -42,6 +52,10 @@ class VerdictDecision:
     reason: str
     unmet: dict[Severity, list[str]]  # severity -> criterion ids treated as unmet
     notes: list[str]  # minor issues attached to a PASS
+
+
+# Numbered after the D-002 rows so their numbers stay stable; checked right after row 1.
+REVIEW_FAILED_RULE = 10
 
 
 def effective_status(
@@ -86,7 +100,12 @@ def _decide(inp: VerdictInput) -> VerdictDecision:
     findings_by_sev = {s: [f for f in inp.findings if f.severity is s] for s in Severity}
     has_critical = bool(unmet[Severity.CRITICAL] or findings_by_sev[Severity.CRITICAL])
     has_major = bool(unmet[Severity.MAJOR] or findings_by_sev[Severity.MAJOR])
-    budget = inp.correction_budget_left
+    blocked = list(inp.blocked_corrections)
+    budget = inp.correction_budget_left and not blocked
+    if not inp.correction_budget_left:
+        no_budget = "no correction budget"
+    else:
+        no_budget = f"Builder isn't allowed to make the fix: {blocked}"
     graded = inp.grade is not None
 
     def out(verdict: Verdict, rule: int, reason: str, notes: list[str] | None = None):
@@ -96,8 +115,15 @@ def _decide(inp: VerdictInput) -> VerdictDecision:
     if inp.authorization_unresolved:
         return out(Verdict.HOLD, 1, "authorization or permission requirement unresolved")
 
-    # Row 2: cannot be safely fixed automatically
-    not_fixable = [f.code for f in inp.findings if not f.auto_fixable]
+    # Rule 10 (D-018): Guardian's review itself failed, so nothing was judged.
+    if inp.review_error:
+        return out(Verdict.ESCALATE, REVIEW_FAILED_RULE,
+                   f"Guardian's review could not run: {inp.review_error}")
+
+    # Row 2: cannot be safely fixed automatically. Minor findings never block passing work
+    # (D-018): a minor one that needs the user's input becomes a note on row 9 instead.
+    not_fixable = [f.code for f in inp.findings
+                   if not f.auto_fixable and f.severity is not Severity.MINOR]
     if not_fixable:
         return out(Verdict.ESCALATE, 2, f"not safely fixable automatically: {not_fixable}")
 
@@ -106,13 +132,13 @@ def _decide(inp: VerdictInput) -> VerdictDecision:
         what = unmet[Severity.CRITICAL] + [f.code for f in findings_by_sev[Severity.CRITICAL]]
         if budget:
             return out(Verdict.REVISE, 3, f"critical failure: {what}")
-        return out(Verdict.ESCALATE, 4, f"critical failure, no correction budget: {what}")
+        return out(Verdict.ESCALATE, 4, f"critical failure, {no_budget}: {what}")
 
     # Rows 5-6: grade fail (graded outputs only)
     if graded and inp.grade is QualityGrade.FAIL:
         if budget:
             return out(Verdict.REVISE, 5, "quality grade: fail")
-        return out(Verdict.ESCALATE, 6, "quality grade: fail, no correction budget")
+        return out(Verdict.ESCALATE, 6, f"quality grade: fail, {no_budget}")
 
     # Rows 7-8: unmet major criterion / major finding, or grade conditional (graded only)
     conditional = graded and inp.grade is QualityGrade.CONDITIONAL
@@ -121,11 +147,12 @@ def _decide(inp: VerdictInput) -> VerdictDecision:
         reason = f"major issues: {what}" if what else "quality grade: conditional"
         if budget:
             return out(Verdict.REVISE, 7, reason)
-        return out(Verdict.ESCALATE, 8, reason + ", no correction budget")
+        return out(Verdict.ESCALATE, 8, f"{reason}, {no_budget}")
 
     # Row 9: everything else passes; minor issues become notes
     notes = [f"unmet minor criterion {cid}" for cid in unmet[Severity.MINOR]]
-    notes += [f"{f.code}: {f.message}" for f in findings_by_sev[Severity.MINOR]]
+    notes += [f"{f.code}: {f.message}" + ("" if f.auto_fixable else " (needs your input)")
+              for f in findings_by_sev[Severity.MINOR]]
     return out(Verdict.PASS, 9, "all critical and major requirements met", notes)
 
 
@@ -152,6 +179,19 @@ def build_review(
         verdict=decision.verdict,
         matched_rule=decision.matched_rule,
         required_corrections=corrections if decision.verdict is Verdict.REVISE else [],
-        summary=summary or decision.reason + (f" | notes: {decision.notes}" if decision.notes
-                                               else ""),
+        summary=_summary(summary, decision, inp),
     )
+
+
+def _summary(summary: str, decision: VerdictDecision, inp: VerdictInput) -> str:
+    """Why it escalated and any notes come first, so a shortened display still shows them."""
+    if not summary:
+        return decision.reason + (f" | notes: {'; '.join(decision.notes)}"
+                                  if decision.notes else "")
+    lead = []
+    if decision.verdict is Verdict.ESCALATE and inp.blocked_corrections \
+            and inp.correction_budget_left:
+        lead.append(f"Escalated: {decision.reason}")  # why it wasn't revised (D-018)
+    if decision.notes:  # notes reach the user even when Tier 2 wrote a summary (D-018)
+        lead.append(f"Notes: {'; '.join(decision.notes)}")
+    return " | ".join([*lead, summary])

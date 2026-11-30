@@ -21,6 +21,7 @@ from typing import Any
 from ezra.config import LearningConfig
 from ezra.contracts import LessonStatus, TaskStatus, Verdict
 from ezra.gateway import BudgetHold, GatewayError
+from ezra.guardian.verdict import REVIEW_FAILED_RULE
 from ezra.learner.curator import CurationReport, apply_proposals, apply_ratings
 from ezra.learner.reflector import ReflectorError, reflect
 from ezra.learner.retrieval import project_name
@@ -67,8 +68,14 @@ def learn_from_task(store: Store, gateway: Any, task_id: str,
     if store.has_event(task_id, "lessons_learned"):
         out.skipped = "already learned from this task"
         return out
-    if not store.reviews_for_task(task_id):
+    reviews = store.reviews_for_task(task_id)
+    if not reviews:
         out.skipped = "no Guardian review to learn from"
+        return out
+    if reviews[-1].matched_rule == REVIEW_FAILED_RULE:
+        # D-018: the last review never judged the work (Guardian's call failed), so there is
+        # no verdict to learn from. An API outage must not turn into a lesson.
+        out.skipped = "Guardian's review could not run; nothing reliable to learn from"
         return out
 
     used = store.lessons_used_by_task(task_id)

@@ -3,6 +3,7 @@
 import json
 import subprocess
 
+import anthropic
 import pytest
 from fakes import ScriptedClient, message, tool_turn
 
@@ -22,6 +23,7 @@ from ezra.contracts import (
 )
 from ezra.gateway import Gateway
 from ezra.guardian.tier2 import SYSTEM as GUARDIAN_SYSTEM
+from ezra.guardian.verdict import REVIEW_FAILED_RULE
 from ezra.pricing import load_pricing
 from ezra.store import Store
 
@@ -73,12 +75,17 @@ PLAN_JSON = json.dumps({
 
 
 def guardian(criteria=(), findings=(), corrections=(), summary="Looks right."):
+    """findings: (code, severity, message) or (code, severity, message, auto_fixable).
+    corrections: an instruction, or (instruction, [files the fix must change])."""
     return message(json.dumps({
         "criteria": [{"criterion_id": c, "status": st, "evidence": "diff line 3"}
                      for c, st in criteria],
-        "findings": [{"code": code, "severity": sev, "message": msg, "auto_fixable": True}
-                     for code, sev, msg in findings],
-        "required_corrections": list(corrections), "summary": summary}),
+        "findings": [{"code": f[0], "severity": f[1], "message": f[2],
+                      "auto_fixable": f[3] if len(f) > 3 else True} for f in findings],
+        "required_corrections": [{"instruction": c, "files": []} if isinstance(c, str)
+                                 else {"instruction": c[0], "files": list(c[1])}
+                                 for c in corrections],
+        "summary": summary}),
         model="claude-opus-5-5")
 
 
@@ -611,3 +618,183 @@ def test_resumable_counts_finished_but_uncommitted_parallel_steps():
     assert core._resumable(NS(next=(), tasks=[NS(name="builder"), NS(name="tester")]))
     assert core._resumable(NS(next=("review",), tasks=[NS(name="review")]))
     assert not core._resumable(NS(next=(), tasks=[]))  # a finished run
+
+
+# -- D-018: Guardian failures and fixes Builder can't make --------------------------------
+
+API_DOWN = anthropic.APIConnectionError(message="network down", request=None)
+
+
+def _flagged():
+    return guardian(findings=[("special_cases_test_inputs", "major", "Looks up 2.")],
+                    corrections=["Implement double as x * 2 for every int."])
+
+
+def _assert_kept_for_sam(store, project, out, task_id):
+    assert out.outcome == "escalated" and out.status is TaskStatus.ESCALATED
+    assert out.review.verdict == "ESCALATE" and out.review.matched_rule == REVIEW_FAILED_RULE
+    assert "kept on branch" in out.review.summary
+    assert out.result is not None and "calc.py" in out.result.changed_files
+    files = subprocess.run(["git", "ls-tree", "-r", "--name-only", f"ezra/{task_id}"],
+                           cwd=project, capture_output=True, text=True).stdout
+    assert "calc.py" in files  # the work is committed on the task branch
+    assert "review_failed" in kinds(store, task_id)
+    assert "code_joe_stopped" not in kinds(store, task_id)
+
+
+def test_guardian_api_error_escalates_with_the_work_kept(env, project):
+    store, envelope, tmp = env
+    scripts = {**SCRIPTS, GUARDIAN_SYSTEM: [API_DOWN]}
+    out, _ = run(store, tmp, scripts, envelope.task_id)
+    _assert_kept_for_sam(store, project, out, envelope.task_id)
+    assert "revision_started" not in kinds(store, envelope.task_id)
+    # Tier 1 results are kept: AC1 and AC2 were settled before Guardian's call.
+    assert {r.criterion_id: r.status for r in out.review.criteria_results} == {
+        "AC1": "met", "AC2": "met"}
+
+
+@pytest.mark.parametrize("reply", [
+    message("{", stop_reason="max_tokens", model="claude-opus-5-5"),  # cut off
+    message('{"criteria": []}', model="claude-opus-5-5")])  # doesn't match the schema
+def test_bad_guardian_answer_escalates_too(env, project, reply):
+    store, envelope, tmp = env
+    out, _ = run(store, tmp, {**SCRIPTS, GUARDIAN_SYSTEM: [reply]}, envelope.task_id)
+    _assert_kept_for_sam(store, project, out, envelope.task_id)
+
+
+def test_guardian_failure_after_a_revise_escalates_not_fails(env, project):
+    store, envelope, tmp = env
+    out, _ = run(store, tmp, {
+        PLAN_SYSTEM: [message(PLAN_JSON)],
+        BUILD_SYSTEM: [writes("calc.py", HARDCODED), message("done"),
+                       writes("calc.py", GOOD), message("fixed")],
+        TEST_SYSTEM: [writes("tests/acceptance/test_calc.py", TESTS), message("done")],
+        GUARDIAN_SYSTEM: [_flagged(), API_DOWN],
+    }, envelope.task_id)
+    _assert_kept_for_sam(store, project, out, envelope.task_id)
+    assert [r.verdict for r in store.reviews_for_task(envelope.task_id)] == ["REVISE",
+                                                                            "ESCALATE"]
+
+
+def test_rejected_hold_in_review_still_stops(env):
+    store, envelope, tmp = env
+    # Guardian's 120k input tokens on Opus can't fit the $0.40 cap; the rest fits.
+    counts = {GUARDIAN_SYSTEM: 120_000}
+    out = core.run_task(store, _gw(store, SCRIPTS, counts=counts), envelope.task_id,
+                        task_budget_usd=0.40, **_paths(tmp))
+    assert out.outcome == "held" and out.holds[0]["node"] == "review"
+    done = core.answer_hold(store, _gw(store, SCRIPTS, counts=counts),
+                            out.holds[0]["approval_id"], False, **_paths(tmp))
+    assert done.outcome == "stopped" and done.status is TaskStatus.FAILED
+    assert "rejected" in done.stopped[0]
+
+
+def test_failed_review_teaches_no_lesson(env):
+    from ezra.config import load_learning
+    from ezra.learner.loop import learn_from_task
+    store, envelope, tmp = env
+    run(store, tmp, {**SCRIPTS, GUARDIAN_SYSTEM: [API_DOWN]}, envelope.task_id)
+    out = learn_from_task(store, None, envelope.task_id, load_learning())
+    assert out.skipped and "could not run" in out.skipped and not out.reflected
+
+
+def test_revise_that_needs_the_acceptance_tests_escalates_at_once(env):
+    store, envelope, tmp = env
+    bad_test = guardian(
+        findings=[("acceptance_test_wrong", "major", "The test asserts the wrong value.")],
+        corrections=[("Fix the expected value in the acceptance test.",
+                      ["tests/acceptance/test_calc.py"])])
+    out, gw = run(store, tmp, {**SCRIPTS, GUARDIAN_SYSTEM: [bad_test]}, envelope.task_id)
+    assert out.outcome == "escalated" and out.status is TaskStatus.ESCALATED
+    assert out.reviews == 1 and out.review.matched_rule == 8
+    assert out.review.required_corrections == []  # nothing is sent to Builder
+    assert "Builder isn't allowed to make the fix" in out.review.summary
+    k = kinds(store, envelope.task_id)
+    assert "revision_started" not in k
+    reviewed = [e for e in store.events_for_task(envelope.task_id) if e["kind"] == "reviewed"]
+    assert "tests/acceptance/test_calc.py" in reviewed[0]["blocked"][0]
+    calls = gw.client.messages.calls
+    assert sum(c["system"][0]["text"] == BUILD_SYSTEM for c in calls) == 2  # one run only
+    task_row = store.get_task(envelope.task_id)[0]
+    assert task_row.counters.correction_cycles_used == 0
+
+
+@pytest.mark.parametrize("files", [["conftest.py"], ["pyproject.toml"]])
+def test_revise_that_needs_test_config_escalates_at_once(env, files):
+    store, envelope, tmp = env
+    reply = guardian(findings=[("needs_setting", "major", "x")],
+                     corrections=[("Change the pytest setting.", files)])
+    out, _ = run(store, tmp, {**SCRIPTS, GUARDIAN_SYSTEM: [reply]}, envelope.task_id)
+    assert out.review.verdict == "ESCALATE" and out.review.matched_rule == 8
+    assert out.reviews == 1 and "revision_started" not in kinds(store, envelope.task_id)
+
+
+def test_revise_on_files_builder_may_write_still_revises(env):
+    store, envelope, tmp = env
+    flagged = guardian(findings=[("special_cases_test_inputs", "major", "Looks up 2.")],
+                       corrections=[("Implement double as x * 2.", ["calc.py"])])
+    out, _ = run(store, tmp, {
+        PLAN_SYSTEM: [message(PLAN_JSON)],
+        BUILD_SYSTEM: [writes("calc.py", HARDCODED), message("done"),
+                       writes("calc.py", GOOD), message("fixed")],
+        TEST_SYSTEM: [writes("tests/acceptance/test_calc.py", TESTS), message("done")],
+        GUARDIAN_SYSTEM: [flagged, GUARDIAN_PASS],
+    }, envelope.task_id)
+    assert out.outcome == "passed" and out.reviews == 2
+
+
+def test_minor_finding_needing_input_passes_with_a_note(env):
+    store, envelope, tmp = env
+    reply = guardian(findings=[("name_choice", "minor", "Is 'double' the name you want?",
+                                False)])
+    out, _ = run(store, tmp, {**SCRIPTS, GUARDIAN_SYSTEM: [reply]}, envelope.task_id)
+    assert out.outcome == "passed" and out.review.matched_rule == 9
+    assert "(needs your input)" in out.review.summary
+
+
+MISNAMED = "def twice(x: int) -> int:\n    return x * 2\n"  # tests import double
+
+
+def test_import_error_from_builder_code_still_gets_its_revise(env):
+    # The acceptance file can't load, so its test names are hidden. That's Builder's to fix,
+    # not a missing test, so the one REVISE is still used.
+    store, envelope, tmp = env
+    code_fault = json.dumps({"fault": "code", "reason": "wrong name",
+                             "builder_instructions": "fix", "tester_instructions": ""})
+    out, _ = run(store, tmp, {
+        PLAN_SYSTEM: [message(PLAN_JSON)],
+        BUILD_SYSTEM: [m for i in range(5) for m in (writes("calc.py", MISNAMED),
+                                                     message(str(i)))],
+        TEST_SYSTEM: [writes("tests/acceptance/test_calc.py", TESTS), message("t")],
+        ADJUDICATE_SYSTEM: [message(code_fault), message(code_fault)],
+    }, envelope.task_id)
+    reviews = store.reviews_for_task(envelope.task_id)
+    assert [(r.verdict, r.matched_rule) for r in reviews] == [("REVISE", 3), ("ESCALATE", 4)]
+    assert kinds(store, envelope.task_id).count("revision_started") == 1
+
+
+def test_criterion_with_no_acceptance_test_escalates_without_a_revise(env):
+    # Tester never names its tests after the criteria, through the iteration cap. Only
+    # Tester could fix that, and Tester doesn't run after a REVISE.
+    store, envelope, tmp = env
+    out, gw = run(store, tmp, {
+        PLAN_SYSTEM: [message(PLAN_JSON)],
+        BUILD_SYSTEM: [writes("calc.py", GOOD), message("done")],
+        TEST_SYSTEM: [m for i in range(3) for m in (writes("tests/acceptance/test_calc.py",
+                                                           UNNAMED_TESTS), message(str(i)))],
+    }, envelope.task_id)
+    assert out.outcome == "escalated" and out.reviews == 1
+    assert out.review.matched_rule == 4 and out.review.required_corrections == []
+    assert "revision_started" not in kinds(store, envelope.task_id)
+    assert sum(c["system"][0]["text"] == BUILD_SYSTEM for c in gw.client.messages.calls) == 2
+
+
+def test_escalation_reason_and_notes_lead_a_long_summary(env):
+    store, envelope, tmp = env
+    reply = guardian(findings=[("acceptance_test_wrong", "major", "x"),
+                               ("name_choice", "minor", "Rename?", False)],
+                     corrections=[("Fix the test.", ["tests/acceptance/test_calc.py"])],
+                     summary="y" * 500)
+    out, _ = run(store, tmp, {**SCRIPTS, GUARDIAN_SYSTEM: [reply]}, envelope.task_id)
+    assert out.review.summary.startswith("Escalated: major issues")
+    assert "Builder isn't allowed" in out.review.summary[:300]

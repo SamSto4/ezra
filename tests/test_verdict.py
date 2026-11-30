@@ -13,7 +13,7 @@ from ezra.contracts import (
     Severity,
     Verdict,
 )
-from ezra.guardian.verdict import VerdictInput, build_review, decide
+from ezra.guardian.verdict import REVIEW_FAILED_RULE, VerdictInput, build_review, decide
 
 MET, UNMET, CV = CriterionStatus.MET, CriterionStatus.UNMET, CriterionStatus.CANNOT_VERIFY
 
@@ -158,3 +158,77 @@ def test_pending_criteria_can_never_pass():
         decide(VerdictInput(criteria=CRITERIA,
                             criteria_results=[res("AC1", MET), res("AC2", MET)],
                             pending=frozenset({"AC3"})))
+
+
+# -- D-018 ------------------------------------------------------------------------------
+
+
+def test_minor_finding_needing_input_is_a_note_not_an_escalation():
+    f = Finding(code="naming_choice", severity=Severity.MINOR, message="pick a name",
+                auto_fixable=False)
+    d = run(findings=[f])
+    assert (d.verdict, d.matched_rule) == (Verdict.PASS, 9)
+    assert d.notes == ["naming_choice: pick a name (needs your input)"]
+
+
+def test_minor_finding_needing_input_does_not_upgrade_a_revise():
+    minor = Finding(code="naming_choice", severity=Severity.MINOR, message="x",
+                    auto_fixable=False)
+    major = Finding(code="real_bug", severity=Severity.MAJOR, message="x")
+    assert run(findings=[minor, major]).matched_rule == 7
+
+
+@pytest.mark.parametrize("sev", [Severity.MAJOR, Severity.CRITICAL])
+def test_major_or_critical_finding_needing_input_still_escalates_on_row2(sev):
+    f = Finding(code="needs_owner", severity=sev, message="x", auto_fixable=False)
+    assert run(findings=[f]).matched_rule == 2
+
+
+def test_rule10_failed_review_escalates_even_with_everything_met():
+    d = decide(VerdictInput(criteria=CRITERIA, criteria_results=ALL_MET,
+                            review_error="API down"))
+    assert (d.verdict, d.matched_rule) == (Verdict.ESCALATE, REVIEW_FAILED_RULE)
+    assert "API down" in d.reason
+
+
+def test_rule10_works_with_criteria_never_inspected():
+    d = decide(VerdictInput(criteria=CRITERIA,
+                            criteria_results=[res("AC1", MET), res("AC2", MET)],
+                            pending=frozenset({"AC3"}), review_error="cut off"))
+    assert (d.verdict, d.matched_rule) == (Verdict.ESCALATE, REVIEW_FAILED_RULE)
+
+
+def test_row1_hold_still_beats_a_failed_review():
+    d = decide(VerdictInput(criteria=CRITERIA, criteria_results=ALL_MET,
+                            authorization_unresolved=True, review_error="x"))
+    assert d.matched_rule == 1
+
+
+@pytest.mark.parametrize("kw,rule", [
+    ({"results": [res("AC1", UNMET), res("AC2", MET), res("AC3", MET)]}, 4),
+    ({"grade": QualityGrade.FAIL}, 6),
+    ({"results": [res("AC1", MET), res("AC2", UNMET), res("AC3", MET)]}, 8)])
+def test_revise_builder_cannot_make_escalates_at_once(kw, rule):
+    kw = {"results": ALL_MET, **kw}
+    d = decide(VerdictInput(criteria=CRITERIA, criteria_results=list(kw["results"]),
+                            grade=kw.get("grade"), blocked_corrections=("fix the test",)))
+    assert (d.verdict, d.matched_rule) == (Verdict.ESCALATE, rule)
+    assert "Builder isn't allowed to make the fix" in d.reason and "fix the test" in d.reason
+
+
+def test_blocked_corrections_never_stop_a_pass():
+    d = decide(VerdictInput(criteria=CRITERIA, criteria_results=ALL_MET,
+                            blocked_corrections=("x",)))
+    assert d.verdict is Verdict.PASS
+
+
+def test_notes_survive_a_tier2_summary():
+    f = Finding(code="naming_choice", severity=Severity.MINOR, message="pick a name",
+                auto_fixable=False)
+    review = build_review(task_id="task_x", source_department=Department.CODE_JOE,
+                          tier=ReviewTier.CHECKLIST, summary="Looks right.",
+                          inp=VerdictInput(criteria=CRITERIA, criteria_results=ALL_MET,
+                                           findings=[f]))
+    assert review.verdict is Verdict.PASS
+    assert review.summary == ("Notes: naming_choice: pick a name (needs your input) | "
+                              "Looks right.")

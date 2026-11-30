@@ -23,6 +23,7 @@ Status values: **Accepted** (decided by the user) · **Proposed** (recommended, 
 | D-014 | Quality Rubric v1: versioned config, reweighted, anchors, critical failures, agent checks | Accepted |
 | D-015 | Builder can't change test configuration files | Accepted |
 | D-016 | Shrink a call to fit the budget before holding | Accepted |
+| D-018 | Guardian: a failed review, minor findings and impossible fixes go to the user, not a dead end | Accepted |
 
 ---
 
@@ -78,6 +79,8 @@ Guardian evaluates the rules **top to bottom; the first match wins**.
 | 7 | Any unmet `major` Acceptance Criterion or `major` finding (e.g. a broken test run), **or** *(graded outputs only)* grade `conditional` | yes | `REVISE` |
 | 8 | Any unmet `major` Acceptance Criterion or `major` finding (e.g. a broken test run), **or** *(graded outputs only)* grade `conditional` | no | `ESCALATE` (Ezra may deliver with caveats) |
 | 9 | Everything else: no critical failures, all `major` criteria met, and *(if graded)* grade `pass` or `excellent` | any | `PASS` (any `minor` issues attached as notes) |
+
+**Changed by D-018:** rule 10 (Guardian's own review failed → `ESCALATE`) is checked right after row 1. Row 2 no longer counts `minor` findings. Rows 4, 6 and 8 also apply when the correction is one Builder isn't allowed to make.
 
 **Major findings (approved by the user 2026-11-20):** rows 7–8 also count a `major` *finding* (a problem outside the criteria, e.g. a broken test run) the same as an unmet `major` criterion. Implemented in `guardian/verdict.py`.
 
@@ -377,6 +380,32 @@ Requested by the user on 2026-11-21. It refines when D-009's Level 1 budget HOLD
 - The fit happens under the same lock as the budget reservation, so parallel calls can't race it.
 - Each fit is logged as a `budget_fit` event with the requested and fitted limits.
 - Spend still never passes the cap. The shrunk call's worst case is what gets reserved.
+
+---
+
+## D-018 — Guardian: a failed review, minor findings and impossible fixes go to the user  *(Accepted)*
+
+Approved by the user on 2026-11-30. It changes the D-002 table and Code Joe's REVISE flow (D-004). Numbered D-018 because D-017 is the Planner's on GitHub.
+
+**1. Guardian's own call fails → `ESCALATE`, with the work kept.**
+- Before, an API error, a cut-off answer or an answer that broke its schema stopped the task as `failed`, and the finished work on its branch looked lost.
+- Now the review is recorded as `ESCALATE` with **rule 10**, checked right after row 1 (a HOLD still comes first). It keeps what Tier 1 already settled, and its summary names the branch the work is on. A `review_failed` event logs the error.
+- The user rejecting a budget HOLD at review still stops the task. That's their call, not a failure.
+- Learner skips a task whose last review is rule 10. An API outage teaches nothing.
+
+**2. Minor findings never block passing work.**
+- Row 2 now counts only `critical` and `major` findings that need the user's input (`auto_fixable: false`). A `minor` one becomes a row 9 note marked "(needs your input)".
+- Notes now always reach the review summary, also when Tier 2 wrote its own. They come first, so a shortened display still shows them.
+- `major` and `critical` findings are unchanged. A minor needs-input finding next to a fixable major one now gives `REVISE` (row 7), not `ESCALATE`.
+
+**3. A REVISE Builder can't carry out → `ESCALATE` at once.**
+- After a REVISE only Builder runs (tests are frozen, D-004), and Builder may not write `tests/acceptance/` or test configuration (D-015). A correction that needs those would only spend the one correction cycle.
+- How Ezra knows, without guessing from the wording:
+  - Tier 2 names, for each correction, the files the fix must change. Code checks them with Builder's own path guard.
+  - Tier 1: a `critical` or `major` criterion with no acceptance test at all. Only Tester writes those.
+    If an acceptance file failed to import, its test names are hidden and the cause may be Builder's code, so that case still gets its REVISE.
+- When that happens, the would-be `REVISE` becomes the no-budget row (4, 6 or 8). The reason says Builder isn't allowed to make the fix, and the correction cycle stays unused.
+- If Guardian names no file, the REVISE goes ahead as before.
 
 ---
 

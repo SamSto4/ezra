@@ -8,7 +8,8 @@
                           └──── revise ◄── REVISE (once per task, tests frozen) ─┤
                                            PASS → deliver → END                  │
                                            ESCALATE → escalate → END ◄───────────┘
-    any step that stops (error or a rejected HOLD) → finish → END
+    any step that stops (error or a rejected HOLD) → finish → END, except a failed Guardian
+    call in review: that ESCALATEs with the work kept (D-018)
 
 Guardian (M5): review runs Tier 1 (free) and, unless Tier 1 already decided, Tier 2 (one
 Opus call). The D-002 table picks the verdict. REVISE consumes the task's one correction
@@ -374,7 +375,8 @@ def build_graph(ctx: Context, checkpointer: Any = None):
         t1 = run_tier1(env, result)
         results, findings = list(t1.criteria_results), list(t1.findings)
         pending, tier, update = frozenset(t1.pending_inspection), ReviewTier.DETERMINISTIC, {}
-        summary = ""
+        summary, review_error = "", None
+        blocked = t1.blocked_corrections()
         if t1.short_circuit:
             # Tier 1 already found a blocking problem: decide without a model call (D-007).
             corrections = _tier1_corrections(env, t1, result)
@@ -383,22 +385,32 @@ def build_graph(ctx: Context, checkpointer: Any = None):
             try:
                 t2 = run_tier2(gate.call, env, result, t1.criteria_results,
                                t1.pending_inspection, state["base_commit"])
-            except _STOPPING as e:
+            except Stopped as e:  # the user rejected a budget HOLD: their call, so stop
                 return {"stopped": [f"review: {e}"], **gate.update()}
-            results += t2.criteria_results
-            findings += t2.findings
-            pending, tier, corrections = frozenset(), ReviewTier.CHECKLIST, \
-                t2.required_corrections
-            summary, update = t2.summary, gate.update()
+            except _STOPPING as e:
+                # D-018: Guardian's own call failed (API error, cut off, bad answer). The work
+                # is packaged on its branch already, so it goes to the user, not to "failed".
+                review_error, corrections, update = str(e)[:300], [], gate.update()
+                summary = (f"Guardian's review could not run ({review_error}). The work is "
+                           f"kept on branch {state['branch']} for you to look at.")
+                store.log_event(env.task_id, "review_failed", error=review_error)
+            else:
+                results += t2.criteria_results
+                findings += t2.findings
+                pending, tier, corrections = frozenset(), ReviewTier.CHECKLIST, \
+                    t2.required_corrections
+                blocked += t2.blocked_corrections
+                summary, update = t2.summary, gate.update()
         review = build_review(
             task_id=env.task_id, source_department=Department.CODE_JOE, tier=tier,
             inp=VerdictInput(criteria=env.acceptance_criteria, criteria_results=results,
                              findings=findings, pending=pending,
-                             correction_budget_left=counters.correction_budget_left()),
+                             correction_budget_left=counters.correction_budget_left(),
+                             review_error=review_error, blocked_corrections=tuple(blocked)),
             required_corrections=corrections, summary=summary)
         store.record_review(review)
         store.log_event(env.task_id, "reviewed", tier=str(tier), verdict=str(review.verdict),
-                        rule=review.matched_rule,
+                        rule=review.matched_rule, blocked=blocked,
                         criteria={r.criterion_id: str(r.status) for r in results},
                         findings=[f"{f.severity}:{f.code}" for f in findings],
                         corrections=len(review.required_corrections))

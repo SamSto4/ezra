@@ -121,3 +121,28 @@ def test_is_acceptance_case():
     assert is_acceptance_case("Tests/Acceptance/test_x.py::test_ac1")
     assert not is_acceptance_case("tests/test_x.py::test_ac1")
     assert not is_acceptance_case("tests/acceptance_fake/test_x.py::test_ac1")
+
+
+def test_untested_blocking_criterion_is_a_fix_builder_cannot_make():
+    # D-018: only Tester writes acceptance tests, and Tester doesn't run after a REVISE.
+    env = envelope([crit("AC1", Severity.CRITICAL), crit("AC2", Severity.MINOR),
+                    crit("AC3", Severity.MAJOR)])
+    out = run_tier1(env, result(env, runs=[pytest_run((f"{A}::test_ac3_ok", "passed"))]))
+    assert out.untested == ["AC1", "AC2"]
+    assert out.blocked_corrections() == [
+        "AC1 has no acceptance test, and only Tester may write tests/acceptance/"]
+
+
+def test_a_failing_test_is_not_untested_and_a_broken_run_proves_nothing():
+    env = envelope([crit("AC1", Severity.CRITICAL)])
+    failing = run_tier1(env, result(env, runs=[pytest_run((f"{A}::test_ac1_x", "failed"),
+                                                          exit_code=1)]))
+    broken = run_tier1(env, result(env, runs=[pytest_run(exit_code=4)]))
+    assert failing.untested == [] and broken.untested == []
+
+
+def test_acceptance_file_that_fails_to_import_is_not_called_untested():
+    # A collection error hides the test names; Builder's code may be the cause.
+    env = envelope([crit("AC1", Severity.CRITICAL)])
+    out = run_tier1(env, result(env, runs=[pytest_run((A, "error"), exit_code=1)]))
+    assert out.untested == [] and out.blocked_corrections() == []

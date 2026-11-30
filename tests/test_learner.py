@@ -251,7 +251,8 @@ def guardian(findings=(), corrections=()):
         "criteria": [],
         "findings": [{"code": c, "severity": s, "message": m, "auto_fixable": True}
                      for c, s, m in findings],
-        "required_corrections": list(corrections), "summary": "ok"}), model="claude-opus-5-5")
+        "required_corrections": [{"instruction": c, "files": []} for c in corrections],
+        "summary": "ok"}), model="claude-opus-5-5")
 
 
 def reflection(lessons=(), ratings=()):

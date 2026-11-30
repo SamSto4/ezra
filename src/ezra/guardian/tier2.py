@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ezra.code_joe.agents import _schema, criteria_text
 from ezra.code_joe.tools import AgentError
+from ezra.code_joe.workspace import PathGuard, Role
 from ezra.contracts import (
     CommandRun,
     CriterionResult,
@@ -61,10 +62,15 @@ class FindingItem(_M):
     auto_fixable: bool
 
 
+class CorrectionItem(_M):
+    instruction: str
+    files: list[str]  # the project files the fix must change; checked against Builder's guard
+
+
 class Tier2Answer(_M):
     criteria: list[CheckItem]
     findings: list[FindingItem]
-    required_corrections: list[str]
+    required_corrections: list[CorrectionItem]
     summary: str
 
 
@@ -97,7 +103,10 @@ constraints, the diff against the base commit, and the test results.
    an empty list is a good answer.
 
 3. required_corrections: for every unmet criterion and every critical or major finding, one
-   concrete instruction Builder can act on without seeing this review. Leave it empty if
+   concrete instruction Builder can act on without seeing this review, and in "files" the
+   project files (relative paths) the fix has to change. Name a file only if you're sure it
+   must change; if the fix is in the acceptance tests (tests/acceptance/) or in test
+   configuration (conftest.py, pyproject.toml), name that file. Leave the list empty if
    there's nothing to fix.
 
 4. summary: one or two sentences.
@@ -111,6 +120,20 @@ class Tier2Outcome:
     required_corrections: list[str] = field(default_factory=list)
     summary: str = ""
     invocations: list[ModelInvocation] = field(default_factory=list)
+    # Corrections that need a file Builder isn't allowed to write (D-015, D-018).
+    blocked_corrections: list[str] = field(default_factory=list)
+
+
+def builder_blocked_files(worktree: Path, files: list[str]) -> list[str]:
+    """The files Builder's path guard would refuse to write, so a REVISE can't fix them."""
+    guard = PathGuard(worktree, Role.BUILDER)
+    blocked = []
+    for f in files:
+        try:
+            guard.check_write(f)
+        except PermissionError:
+            blocked.append(f)
+    return blocked
 
 
 def diff_evidence(worktree: Path, base_commit: str) -> str:
@@ -169,10 +192,17 @@ def run_tier2(call: Callable[..., Any], env: TaskEnvelope, result: StandardDepar
             seen[item.criterion_id] = CriterionResult(
                 criterion_id=item.criterion_id, status=CriterionStatus(item.status),
                 evidence=item.evidence[:500])
+    worktree = Path(result.worktree_path)
+    corrections = answer.required_corrections[:10]
+    blocked = []
+    for c in corrections:
+        files = builder_blocked_files(worktree, c.files)
+        if files:
+            blocked.append(f"{c.instruction[:300]} (needs {', '.join(files)})")
     return Tier2Outcome(
         criteria_results=list(seen.values()),
         findings=[Finding(code=f.code[:60], severity=Severity(f.severity),
                           message=f.message[:500], auto_fixable=f.auto_fixable)
                   for f in answer.findings],
-        required_corrections=[c[:600] for c in answer.required_corrections][:10],
-        summary=answer.summary[:500], invocations=invs)
+        required_corrections=[c.instruction[:600] for c in corrections],
+        summary=answer.summary[:500], invocations=invs, blocked_corrections=blocked)

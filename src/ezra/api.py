@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import datetime as dt
 import json
 import subprocess
 import threading
@@ -30,7 +31,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ezra import core
+from ezra import core, planner
+from ezra.contracts import PlanItem, PlanKind, PlanSource
 from ezra.gateway import (
     BudgetHold,
     Gateway,
@@ -91,6 +93,33 @@ def _image(body: AskBody) -> Image | None:
 class RunBody(BaseModel):
     task_budget_usd: float | None = None  # can only lower the task's cap
     memory: str | None = None  # "off", "lessons" or "frozen" for this run only
+
+
+class PlanBody(BaseModel):
+    """Either `text` (a phrase the Planner parses) or `kind` + `title` and the fields."""
+
+    model_config = {"extra": "forbid"}
+    text: str | None = None
+    kind: PlanKind | None = None
+    title: str | None = None
+    date: dt.date | None = None
+    start: dt.time | None = None
+    end: dt.time | None = None
+    note: str = ""
+    source: PlanSource = PlanSource.YOU
+
+
+class PlanPatch(BaseModel):
+    """Only the fields sent are changed."""
+
+    model_config = {"extra": "forbid"}
+    kind: PlanKind | None = None
+    title: str | None = None
+    date: dt.date | None = None
+    start: dt.time | None = None
+    end: dt.time | None = None
+    done: bool | None = None
+    note: str | None = None
 
 
 class AnswerBody(BaseModel):
@@ -419,6 +448,60 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
         if task_id not in jobs:
             raise HTTPException(404, "No job for that task in this server session.")
         return jobs[task_id].__dict__
+
+    # -- planner (D-017) ----------------------------------------------------------------
+
+    @app.get("/api/plan")
+    def plan(days: int = 7, start: dt.date | None = None) -> dict[str, Any]:
+        """Items from `start` (default today) for `days` days, plus undated ones, and the
+        clashes among them."""
+        if not 1 <= days <= 366:
+            raise HTTPException(400, "days must be between 1 and 366.")
+        items = with_store(lambda s: planner.upcoming(s, days, today=start))
+        return {"items": [_dump(x) for x in items],
+                "clashes": [c.as_json() for c in planner.find_clashes(items)]}
+
+    # Registered before /api/plan/{item_id}.
+    @app.get("/api/plan/clashes")
+    def plan_clashes(days: int | None = None) -> list[dict[str, Any]]:
+        return [c.as_json() for c in with_store(lambda s: planner.upcoming_clashes(s, days))]
+
+    @app.post("/api/plan", status_code=201)
+    def plan_add(body: PlanBody) -> dict[str, Any]:
+        try:
+            if body.text is not None:
+                fields = body.model_dump(exclude={"text", "source"}, exclude_defaults=True)
+                if fields:
+                    raise HTTPException(400, "Send either text or the fields, not both.")
+                item, clashes = with_store(lambda s: planner.add_from_text(
+                    s, body.text, source=body.source))
+            else:
+                item = PlanItem(**body.model_dump(exclude={"text"}))
+                item, clashes = with_store(lambda s: planner.add(s, item))
+        except (planner.PlanParseError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        return {"item": _dump(item), "clashes": [c.as_json() for c in clashes]}
+
+    @app.patch("/api/plan/{item_id}")
+    def plan_update(item_id: str, body: PlanPatch) -> dict[str, Any]:
+        changes = body.model_dump(exclude_unset=True)
+        def go(s: Store) -> tuple[PlanItem, list[planner.Clash]]:
+            item = s.update_plan_item(item_id, **changes)
+            return item, planner.clashes_for(s, item)
+        try:
+            item, clashes = with_store(go)
+        except KeyError as e:
+            raise HTTPException(404, f"No plan item '{item_id}'.") from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"item": _dump(item), "clashes": [c.as_json() for c in clashes]}
+
+    @app.delete("/api/plan/{item_id}")
+    def plan_delete(item_id: str) -> dict[str, Any]:
+        try:
+            return {"removed": _dump(with_store(lambda s: s.delete_plan_item(item_id)))}
+        except KeyError as e:
+            raise HTTPException(404, f"No plan item '{item_id}'.") from e
 
     # -- the built UI, if present ---------------------------------------------------------
 

@@ -380,6 +380,26 @@ Requested by the user on 2026-11-21. It refines when D-009's Level 1 budget HOLD
 
 ---
 
+## D-017 — Planner department  *(Proposed)*
+
+Step 1 of the user's approved "one brain, three fronts" plan. The web app and Clicker will read and write the same items.
+
+**What it stores:** `PlanItem` (in `contracts.py`): an event, task or reminder with a title, an optional date, optional start and end times, a done flag, who added it (`you`, `ezra` or `clicker`) and a note. Rows live in the `plan_items` table. Every add, change and delete also writes an event (`plan_added`, `plan_updated`, `plan_removed`), in the same transaction.
+
+**Stored exactly as entered:** dates and times are local wall-clock values with no time zone conversion. No end time is made up: "dentist at 4 pm" saves start 16:00 and end empty.
+
+**Clashes:** two events on the same day whose times overlap. Times are half-open, so 16:00–17:00 and 17:00–18:00 are back to back, not a clash. An event with no end counts as one hour, for the check only, and the clash says so. Tasks, reminders, untimed events and done items never clash. A clash is reported; it doesn't block saving.
+
+**Parsing a phrase** (`planner/parser.py`) uses fixed rules, with no model call:
+- "remind me to/about …" is a reminder. Anything with a time is an event, and so is "remind me I have …" with a date. Everything else is a task.
+- A weekday means the soonest one, today included. "next Tuesday" is never today. A month and day with no year is the next one to come.
+- Without am/pm, 1–6 o'clock is afternoon and 7–11 is morning. "tonight" makes every time evening. A time with no date means today.
+- "for 90 min" sets the end from the start. Overnight events aren't supported yet.
+
+**Not yet:** encryption at rest. SQLCipher would wrap the whole database file at `Store.__init__`'s connect call. It's a new dependency, so it waits for the user's yes.
+
+---
+
 ## Still open
 
 - Where the Claude routing dataset files (`routing_policy.json`, `task_routing.csv`, …) are. They're needed in Phase 6, not before.

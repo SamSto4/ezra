@@ -7,7 +7,7 @@ import sys
 
 import anthropic
 
-from ezra import core
+from ezra import core, planner
 from ezra.contracts import AcceptanceCriterion, ModelInvocation
 from ezra.gateway import BudgetHold, GatewayError, MissingCredentials, ModelRefusal
 from ezra.intake import IntakeError, Route
@@ -524,6 +524,91 @@ def _cmd_intake_ab(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _day(d) -> str:
+    return f"{d:%a} {d.day} {d:%b}"  # "Tue 1 Dec"
+
+
+def _hours(item) -> str:
+    return f"{item.start:%H:%M}" + (f"–{item.end:%H:%M}" if item.end else "")
+
+
+def _when(item) -> str:
+    if item.date is None:
+        return "anytime"
+    out = _day(item.date)
+    if item.start is not None:
+        out += f" · {_hours(item)}"
+    return out
+
+
+def _plan_line(item) -> str:
+    box = "[x]" if item.done else "[ ]"
+    note = f"  ({item.note})" if item.note else ""
+    return f"{box} {item.id}  {item.kind:<8} {item.title} · {_when(item)}{note}"
+
+
+def _clash_line(c: planner.Clash, about=None) -> str:
+    a, b = c.first, c.second
+    if about is not None:
+        other = b if a.id == about.id else a
+        head = f"Clash: overlaps {other.title} ({_when(other)})"
+    else:
+        head = (f"Clash on {_day(c.date)}: {a.title} ({_hours(a)}) and "
+                f"{b.title} ({_hours(b)})")
+    out = f"{head}, {c.start:%H:%M}–{c.end:%H:%M}"
+    titles = [x.title for x in (a, b) if x.id in c.assumed_end]
+    if titles:
+        out += (f" [no end time for {' and '.join(titles)}; assumed "
+                f"{planner.DEFAULT_EVENT_MINUTES} min]")
+    return out
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    store = core.open_store()
+    try:
+        if args.action == "add":
+            text = " ".join(args.text)
+            try:
+                item, clashes = planner.add_from_text(store, text, today=planner.local_today())
+            except (planner.PlanParseError, ValueError) as e:
+                print(f"Couldn't add that: {e}", file=sys.stderr)
+                return EXIT_ERROR
+            print(f"Saved {item.kind} {item.id}: {item.title} · {_when(item)}")
+            for c in clashes:
+                print(_clash_line(c, about=item))
+            return EXIT_OK
+        if args.action == "clashes":
+            found = planner.upcoming_clashes(store, args.days, today=planner.local_today())
+            if not found:
+                print("No clashes.")
+            for c in found:
+                print(_clash_line(c))
+            return EXIT_OK
+        if args.action in ("done", "rm"):
+            try:
+                if args.action == "done":
+                    item = store.update_plan_item(args.item_id, done=True)
+                    print(f"Done: {item.title}")
+                else:
+                    item = store.delete_plan_item(args.item_id)
+                    print(f"Removed: {item.title}")
+            except KeyError:
+                print(f"No plan item '{args.item_id}'.", file=sys.stderr)
+                return EXIT_ERROR
+            return EXIT_OK
+        items = planner.upcoming(store, args.days, today=planner.local_today())
+        clashes = planner.find_clashes(items)
+    finally:
+        store.close()
+    if not items:
+        print(f"Nothing planned for the next {args.days} days. Add something with: "
+              'ezra plan add "gym tomorrow 6pm"')
+    clashing = {x.id for c in clashes for x in (c.first, c.second)}
+    for item in items:
+        print(_plan_line(item) + ("  ⚠ clash" if item.id in clashing else ""))
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ezra", description="Ezra, your AI agent.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -618,6 +703,19 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--confirm", action="store_true",
                            help="You've seen the estimate and agree to spend up to --max-usd")
     p_ab.set_defaults(func=_cmd_intake_ab)
+    p_plan = sub.add_parser("plan", help="Your tasks, reminders and events (Planner)")
+    p_plan.set_defaults(func=_cmd_plan, action="list", days=7)
+    plan_sub = p_plan.add_subparsers(dest="action")
+    p_padd = plan_sub.add_parser("add", help='Add from a phrase: "dentist Tuesday at 4pm"')
+    p_padd.add_argument("text", nargs="+")
+    p_plist = plan_sub.add_parser("list", help="What's coming up (default)")
+    p_plist.add_argument("--days", type=int, default=7, help="How many days ahead (default 7)")
+    p_pcl = plan_sub.add_parser("clashes", help="Events whose times overlap")
+    p_pcl.add_argument("--days", type=int, default=None, help="Only the next N days")
+    p_pdone = plan_sub.add_parser("done", help="Mark an item done")
+    p_pdone.add_argument("item_id")
+    p_prm = plan_sub.add_parser("rm", help="Delete an item")
+    p_prm.add_argument("item_id")
     return parser
 
 

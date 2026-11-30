@@ -11,7 +11,7 @@ import hashlib
 import json
 import sqlite3
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ from ezra.contracts import (
     Lesson,
     LessonStatus,
     ModelInvocation,
+    PlanItem,
     StandardDepartmentResult,
     TaskEnvelope,
     TaskStatus,
@@ -130,6 +131,18 @@ CREATE TABLE IF NOT EXISTS lesson_uses (
     created_at  TEXT NOT NULL,
     PRIMARY KEY (task_id, lesson_id, operation)
 );
+CREATE TABLE IF NOT EXISTS plan_items (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    date        TEXT,
+    start       TEXT,
+    done        INTEGER NOT NULL,
+    source      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    record      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_items(date, start);
 """
 
 
@@ -523,3 +536,89 @@ class Store(metaclass=_ThreadSafe):
             "SELECT 1 FROM events WHERE task_id=? AND kind=? LIMIT 1", (task_id, kind)
         ).fetchone()
         return row is not None
+
+    # -- planner (D-017) -----------------------------------------------------
+    # Tasks, reminders and events. The full item is the JSON record; the columns beside it
+    # are copies for filtering and sorting. Every change also writes an event row
+    # (plan_added / plan_updated / plan_removed, task_id NULL), so the live view sees it.
+    # Encryption at rest (SQLCipher) would plug in at Store.__init__'s connect call, for the
+    # whole file; it's a new dependency, so it waits for the user's yes.
+
+    _PLAN_FIELDS = frozenset(PlanItem.model_fields) - {"id", "created_at", "updated_at"}
+
+    def _plan_event(self, kind: str, **data: Any) -> None:
+        # Inside the caller's transaction, so the item and its event land together.
+        self.conn.execute(
+            "INSERT INTO events (task_id, created_at, kind, data) VALUES (NULL, ?, ?, ?)",
+            (_ts(), kind, json.dumps(data, default=str)))
+
+    def _write_plan_item(self, item: PlanItem) -> None:
+        self.conn.execute(
+            """INSERT INTO plan_items (id, kind, date, start, done, source, created_at,
+                                       updated_at, record) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, date=excluded.date,
+                 start=excluded.start, done=excluded.done, source=excluded.source,
+                 updated_at=excluded.updated_at, record=excluded.record""",
+            (item.id, item.kind, item.date.isoformat() if item.date else None,
+             item.start.isoformat() if item.start else None, int(item.done), item.source,
+             _ts(item.created_at), _ts(item.updated_at), item.model_dump_json()))
+
+    def add_plan_item(self, item: PlanItem, text: str | None = None) -> PlanItem:
+        """Save a new item. `text` is the phrase it was parsed from, kept in the event."""
+        if self.get_plan_item(item.id) is not None:
+            raise ValueError(f"Plan item '{item.id}' already exists")
+        with self.conn:
+            self._write_plan_item(item)
+            self._plan_event("plan_added", id=item.id, item_kind=item.kind, title=item.title,
+                             source=item.source, **({"text": text} if text is not None else {}))
+        return item
+
+    def get_plan_item(self, item_id: str) -> PlanItem | None:
+        row = self.conn.execute("SELECT record FROM plan_items WHERE id=?",
+                                (item_id,)).fetchone()
+        return PlanItem.model_validate_json(row["record"]) if row else None
+
+    def plan_items(self, start: date | None = None, end: date | None = None,
+                   include_undated: bool = True, include_done: bool = True) -> list[PlanItem]:
+        """Items dated from `start` to `end` (both inclusive; either may be open), soonest
+        first, then undated ones in the order they were added."""
+        dated, args = "date IS NOT NULL", []
+        if start is not None:
+            dated += " AND date >= ?"
+            args.append(start.isoformat())
+        if end is not None:
+            dated += " AND date <= ?"
+            args.append(end.isoformat())
+        where = f"(({dated}) OR date IS NULL)" if include_undated else f"({dated})"
+        if not include_done:
+            where += " AND done = 0"
+        rows = self.conn.execute(
+            f"SELECT record FROM plan_items WHERE {where} ORDER BY date IS NULL, date, "
+            "start IS NOT NULL, start, created_at", args).fetchall()
+        return [PlanItem.model_validate_json(r["record"]) for r in rows]
+
+    def update_plan_item(self, item_id: str, **changes: Any) -> PlanItem:
+        """Change some fields. The result is validated like a new item, so a bad change
+        (an end before the start, an unknown field) raises and nothing is written."""
+        item = self.get_plan_item(item_id)
+        if item is None:
+            raise KeyError(f"No plan item '{item_id}'")
+        unknown = set(changes) - self._PLAN_FIELDS
+        if unknown:
+            raise ValueError(f"Can't change {', '.join(sorted(unknown))}")
+        updated = PlanItem.model_validate(
+            {**item.model_dump(), **changes, "updated_at": utcnow()})
+        with self.conn:
+            self._write_plan_item(updated)
+            self._plan_event("plan_updated", id=item_id, title=updated.title,
+                             changed=sorted(changes))
+        return updated
+
+    def delete_plan_item(self, item_id: str) -> PlanItem:
+        item = self.get_plan_item(item_id)
+        if item is None:
+            raise KeyError(f"No plan item '{item_id}'")
+        with self.conn:
+            self.conn.execute("DELETE FROM plan_items WHERE id=?", (item_id,))
+            self._plan_event("plan_removed", id=item_id, title=item.title)
+        return item

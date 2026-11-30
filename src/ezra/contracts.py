@@ -6,6 +6,7 @@ Every department talks to every other department only through these shapes.
 
 from __future__ import annotations
 
+import datetime as _dt
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -445,3 +446,55 @@ class Lesson(_Model):
     @property
     def score(self) -> int:
         return self.helpful - self.harmful
+
+
+# ---------------------------------------------------------------------------
+# Planner: tasks, reminders and events (D-017)
+# ---------------------------------------------------------------------------
+
+
+class PlanKind(StrEnum):
+    EVENT = "event"  # happens at a time: dentist, gym, karate
+    TASK = "task"  # something to do, maybe by a date: buy protein powder
+    REMINDER = "reminder"  # a nudge: remind me to call mom
+
+
+class PlanSource(StrEnum):
+    """Who added the item. The web app, the CLI and Clicker all write to one store."""
+
+    YOU = "you"
+    EZRA = "ezra"
+    CLICKER = "clicker"
+
+
+class PlanItem(_Model):
+    """One entry in the planner. Dates and times are local wall-clock values, stored exactly
+    as entered: no time zone conversion, no invented end time."""
+
+    id: str = Field(default_factory=lambda: new_id("plan"))
+    kind: PlanKind
+    title: str = Field(min_length=1)
+    date: _dt.date | None = None
+    start: _dt.time | None = None  # events (a reminder may have one too)
+    end: _dt.time | None = None  # events only; None = not given
+    done: bool = False
+    source: PlanSource = PlanSource.YOU
+    note: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+    @model_validator(mode="after")
+    def _times_make_sense(self) -> PlanItem:
+        if not self.title.strip():
+            raise ValueError("title can't be blank")
+        if self.start is not None and self.date is None:
+            raise ValueError("a start time needs a date")
+        if self.end is not None:
+            if self.kind is not PlanKind.EVENT:
+                raise ValueError("only events have an end time")
+            if self.start is None:
+                raise ValueError("an end time needs a start time")
+            if self.end <= self.start:
+                raise ValueError("end must be after start (overnight events aren't supported "
+                                 "yet)")
+        return self

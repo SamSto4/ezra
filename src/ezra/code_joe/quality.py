@@ -21,18 +21,30 @@ from ezra.code_joe.workspace import ACCEPTANCE_TEST_DIR
 from ezra.contracts import CommandRun
 
 # ruff --output-format concise: "path/to/file.py:12:5: F401 [*] `os` imported but unused"
-_RUFF_LINE = re.compile(r"^(?P<path>[^:\n]+\.pyi?):\d+:\d+: \S+")
+_RUFF_LINE = re.compile(r"^(?P<path>[^:\n]+\.pyi?):\d+:\d+: (?P<code>[A-Z]+)(?P<num>\d+)")
+
+# Only rule families that point at likely bugs are sent back. Style rules (UP, SIM, PIE, TRY ...)
+# are left for Guardian to weigh against the task: in pilot 4, ruff's UP035 ("import from
+# collections.abc") was sent back as a must-fix while the task's own criterion said to import from
+# typing, and the two rules fought until the task escalated.
+_BLOCKING = {"F", "B"}
+_BLOCKING_E = "E9"  # syntax/IO errors only, not layout
+
+
+def _blocking(code: str, num: str) -> bool:
+    return code in _BLOCKING or (code == "E" and (code + num).startswith(_BLOCKING_E))
 
 
 def lint_issues(ruff_run: CommandRun, changed: list[str]) -> list[str]:
-    """Ruff findings that fall in files this task changed, one line each."""
+    """Bug-like ruff findings (see _BLOCKING) in files this task changed, one line each."""
     if ruff_run.exit_code in (0, None):
         return []
     wanted = {Path(p).as_posix() for p in changed}
     out = []
     for line in ruff_run.output_excerpt.splitlines():
         m = _RUFF_LINE.match(line.strip())
-        if m and Path(m["path"]).as_posix().removeprefix("./") in wanted:
+        if (m and _blocking(m["code"], m["num"])
+                and Path(m["path"]).as_posix().removeprefix("./") in wanted):
             out.append(line.strip())
     return out
 

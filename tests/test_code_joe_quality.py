@@ -5,7 +5,7 @@ from ezra.contracts import CommandRun
 
 RUFF_OUT = ("calc.py:1:8: F401 [*] `os` imported but unused\n"
             "old/legacy.py:3:1: E501 Line too long (120 > 100)\n"
-            "tests/acceptance/test_calc.py:2:1: I001 [*] Import block is un-sorted\n"
+            "tests/acceptance/test_calc.py:2:5: F841 Local variable `x` is unused\n"
             "Found 3 errors.\n")
 
 
@@ -15,6 +15,17 @@ def test_lint_only_counts_files_the_task_changed():
     assert [f.split(":")[0] for f in found] == ["calc.py", "tests/acceptance/test_calc.py"]
     assert lint_issues(CommandRun(command="ruff", exit_code=0, output_excerpt=""), ["a.py"]) == []
     assert is_test_path("tests/acceptance/test_calc.py") and not is_test_path("calc.py")
+
+
+def test_style_rules_are_not_sent_back_only_bug_like_ones():
+    out = ("table.py:3:1: UP035 [*] Import from `collections.abc` instead: `Sequence`\n"
+           "core.py:37:5: SIM102 Use a single `if` statement\n"
+           "core.py:1:1: E501 Line too long (120 > 100)\n"
+           "core.py:9:1: E999 SyntaxError: unexpected indent\n"
+           "core.py:12:5: B006 Do not use mutable data structures for argument defaults\n")
+    found = lint_issues(CommandRun(command="ruff", exit_code=1, output_excerpt=out),
+                        ["table.py", "core.py"])
+    assert [f.split(": ")[1].split()[0] for f in found] == ["E999", "B006"]
 
 
 def test_weak_assertions_are_found_only_in_changed_acceptance_tests(tmp_path):

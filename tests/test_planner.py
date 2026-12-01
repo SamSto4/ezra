@@ -127,13 +127,31 @@ def test_no_end_time_assumes_an_hour_for_the_check_only():
     assert find_clashes([dentist, ev("Karate", "17:00", "18:00")]) == []
 
 
-def test_other_days_tasks_reminders_and_done_items_never_clash():
+def test_other_days_tasks_untimed_and_done_items_never_clash():
     base = ev("Dentist", "16:00", "17:00")
     others = [ev("Other day", "16:00", "17:00", date=SUNDAY),
-              PlanItem(kind=PlanKind.REMINDER, title="Pills", date=TUESDAY, start=t("16:15")),
+              PlanItem(kind=PlanKind.REMINDER, title="Pills", date=TUESDAY),  # no time
               PlanItem(kind=PlanKind.TASK, title="Shop", date=TUESDAY),
+              PlanItem(kind=PlanKind.EVENT, title="All day", date=TUESDAY),
               ev("Done", "16:00", "17:00", done=True)]
     assert find_clashes([base, *others]) == []
+
+
+def test_a_reminder_with_a_time_clashes_like_an_event():
+    pills = PlanItem(kind=PlanKind.REMINDER, title="Pills", date=TUESDAY, start=t("16:15"))
+    [c] = find_clashes([ev("Dentist", "16:00", "17:00"), pills])
+    assert (c.start, c.end, c.assumed_end) == (t("16:15"), t("17:00"), (pills.id,))
+
+
+def test_dentist_reminder_and_karate_clash():
+    """The user's case: "remind me dentist Tuesday 4pm" is a reminder at 16:00 with no end, so it
+    counts as 16:00-17:00 and overlaps karate from 16:30."""
+    dentist = parse_plan("remind me dentist Tuesday 4pm", SUNDAY)
+    karate = parse_plan("karate tuesday 4:30-6pm", SUNDAY)
+    assert (dentist.kind, dentist.title, dentist.end) == (PlanKind.REMINDER, "dentist", None)
+    [c] = find_clashes([dentist, karate])
+    assert (c.first.title, c.second.title) == ("dentist", "karate")
+    assert (c.start, c.end) == (t("16:30"), t("17:00"))
 
 
 def test_three_way_overlap_gives_every_pair():

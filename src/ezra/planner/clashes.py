@@ -1,8 +1,10 @@
-"""Schedule clashes: two events on the same day whose times overlap.
+"""Schedule clashes: two timed items (events or reminders) on the same day whose times overlap.
 
 Times are half-open intervals, [start, end): an event ending at 17:00 and one starting at
 17:00 are back to back, not a clash. An event with no end time is treated as lasting
-DEFAULT_EVENT_MINUTES for this check only; the stored item keeps end = None.
+DEFAULT_EVENT_MINUTES for this check only; the stored item keeps end = None. A reminder with a
+time ("remind me dentist Tuesday 4pm") counts like an event: anything with a set time can clash.
+Tasks, untimed items and done items never do.
 """
 
 from __future__ import annotations
@@ -43,8 +45,9 @@ def _time(m: int) -> dt.time:
 
 
 def span(item: PlanItem, default_minutes: int = DEFAULT_EVENT_MINUTES) -> tuple[int, int] | None:
-    """The minutes of the day an event takes up, or None if it has no date or start."""
-    if item.kind is not PlanKind.EVENT or item.date is None or item.start is None:
+    """The minutes of the day a timed item takes up, or None for a task or an item with no date
+    or start."""
+    if item.kind is PlanKind.TASK or item.date is None or item.start is None:
         return None
     start = _minutes(item.start)
     end = _minutes(item.end) if item.end else min(start + default_minutes, _LAST_MINUTE)
@@ -54,7 +57,7 @@ def span(item: PlanItem, default_minutes: int = DEFAULT_EVENT_MINUTES) -> tuple[
 def find_clashes(items: Iterable[PlanItem], default_minutes: int = DEFAULT_EVENT_MINUTES,
                  include_done: bool = False) -> list[Clash]:
     """Every overlapping pair of events, by date then overlap start. Done items are skipped
-    unless include_done; tasks, reminders and untimed events never clash."""
+    unless include_done; tasks and untimed items never clash."""
     by_day: dict[dt.date, list[tuple[int, int, PlanItem]]] = defaultdict(list)
     for item in items:
         if item.done and not include_done:

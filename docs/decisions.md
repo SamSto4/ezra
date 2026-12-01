@@ -388,7 +388,7 @@ Step 1 of the user's approved "one brain, three fronts" plan. The web app and Cl
 
 **Stored exactly as entered:** dates and times are local wall-clock values with no time zone conversion. No end time is made up: "dentist at 4 pm" saves start 16:00 and end empty. The title is the user's own words: only the date, the time and the "remind me …" part are cut out, with no capitalising, no dropped words and inner spacing kept ("remind me I have the dentist …" gives "the dentist").
 
-**Clashes:** two events on the same day whose times overlap. Times are half-open, so 16:00–17:00 and 17:00–18:00 are back to back, not a clash. An event with no end counts as one hour, for the check only, and the clash says so. Tasks, reminders, untimed events and done items never clash. A clash is reported; it doesn't block saving.
+**Clashes:** two timed items (events, or reminders with a time) on the same day whose times overlap. Times are half-open, so 16:00–17:00 and 17:00–18:00 are back to back, not a clash. An item with no end counts as one hour, for the check only, and the clash says so. Tasks, items with no time and done items never clash. A clash is reported; it doesn't block saving. (Changed on the user's request, 30 Nov 2026: a timed reminder such as "remind me dentist Tuesday 4pm" now clashes like an event.)
 
 **Parsing a phrase** (`planner/parser.py`) uses fixed rules, with no model call:
 - "remind me to/about …" is a reminder. Anything with a time is an event, and so is "remind me I have …" with a date. Everything else is a task.

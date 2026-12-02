@@ -92,8 +92,10 @@ def open_files() -> FileService:
 
 def open_hub(files: FileService | None = None, config: McpConfig | None = None,
              google: GoogleAuth | None = None) -> McpHub:
-    """Connections to every enabled MCP server in config/mcp.yaml (not yet opened)."""
-    config = config or load_mcp_config()
+    """Connections to every enabled MCP server in config/mcp.yaml (not yet opened).
+    Ezra's own Google server counts as enabled once you're signed in to Google."""
+    if config is None:
+        config = load_mcp_config().with_google((google or GoogleAuth()).connected())
     files = files or open_files()
     targets: dict[str, Any] = {}
     for name, server in config.enabled().items():

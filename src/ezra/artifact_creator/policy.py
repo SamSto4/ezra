@@ -53,6 +53,17 @@ class McpConfig(BaseModel):
     def enabled(self) -> dict[str, ServerConfig]:
         return {n: s for n, s in self.servers.items() if s.enabled}
 
+    def with_google(self, connected: bool) -> McpConfig:
+        """Once you've signed in (`ezra google connect`), the Google servers are on without
+        editing this file; `ezra google disconnect` turns them off again. A server you
+        switched on by hand stays on either way."""
+        if not connected:
+            return self
+        servers = {n: (s.model_copy(update={"enabled": True})
+                       if (n == "google" or s.auth == "google") and s.kind == "builtin"
+                       else s) for n, s in self.servers.items()}
+        return self.model_copy(update={"servers": servers})
+
     def classify(self, server: str, tool: str, args: dict[str, Any]) -> ActionClass:
         """Unknown servers or tools are ASK (D-009: when unsure, the higher level)."""
         cfg = self.servers.get(server)

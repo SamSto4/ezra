@@ -382,13 +382,14 @@ def _cmd_google(args: argparse.Namespace) -> int:
                        if n == "google" or (s.auth == "google" and s.enabled)]
             print("Opening your browser to sign in to Google…", file=sys.stderr)
             auth.connect(scopes_for(servers))
-            print("Connected. Turn Google on in config/mcp.yaml (servers: google: "
-                  "enabled: true).")
+            print("Connected. Ezra can now use your Google Drive, Docs, Sheets and Calendar.")
+            print('Try: ezra ask "what is on my calendar tomorrow?"')
         elif args.action == "disconnect":
             auth.disconnect()
-            print("Disconnected (the saved Google token was deleted).")
+            print("Disconnected (the saved Google token was deleted). Google is off.")
         else:
-            print("Connected to Google." if auth.connected() else "Not connected to Google.")
+            for line in auth.status_lines():
+                print(line)
     except GoogleAuthError as e:
         print(str(e), file=sys.stderr)
         return EXIT_ERROR

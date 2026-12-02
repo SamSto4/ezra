@@ -91,6 +91,24 @@ class GoogleAuth:
     def connected(self) -> bool:
         return self.token_path.exists()
 
+    def status_lines(self) -> list[str]:
+        """Where setup stands, step by step, without showing any secret."""
+        has_client = self.client_path.exists()
+        out = [f"1. OAuth client saved: {'yes' if has_client else 'no'}"]
+        if not has_client:
+            out.append("   Next: make a Desktop app OAuth client in Google Cloud, then run "
+                       "ezra google connect --client-file <the downloaded JSON>")
+            return out
+        out.append(f"2. Signed in: {'yes' if self.connected() else 'no'}")
+        if not self.connected():
+            out.append("   Next: ezra google connect")
+            return out
+        tok = json.loads(self.token_path.read_text())
+        granted = [s.rsplit("/", 1)[-1] for s in tok.get("scopes", [])]
+        out.append(f"3. Access granted: {', '.join(granted) or 'unknown'}")
+        out.append("Google is on for Ezra.")
+        return out
+
     def authorize_url(self, scopes: list[str], redirect_uri: str, state: str,
                       challenge: str) -> str:
         q = {"client_id": self._client()["client_id"], "redirect_uri": redirect_uri,

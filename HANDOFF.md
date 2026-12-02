@@ -181,3 +181,4 @@ Details and live results are in `docs/phase-1-plan.md` §9.
   - `ezra ask --project <name> "..."`: Code Joe works in that project instead of the playground (same worktrees, path guard and Guardian).
   - The projects folder is put on the file access list (write) the first time Ezra opens it; if you remove it, it stays removed.
   - API: `GET/POST /api/projects`.
+- **Roadmap Stage 3 prep, 2026-12-02:** step-by-step Google setup in `docs/google-setup.md`. Google turns on by itself once you're signed in (no more editing `config/mcp.yaml`); `ezra google status` shows each setup step and what's next.

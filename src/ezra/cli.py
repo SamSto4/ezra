@@ -738,6 +738,32 @@ def _clash_line(c: planner.Clash, about=None) -> str:
     return out
 
 
+def _cmd_notes(args: argparse.Namespace) -> int:
+    store = core.open_store()
+    try:
+        if args.action == "import":
+            from ezra.notes_import import read_folder
+            folder = Path(args.folder).expanduser()
+            if not folder.is_dir():
+                print(f"No folder at {folder}", file=sys.stderr)
+                return EXIT_ERROR
+            found = read_folder(folder)
+            added, skipped = store.import_notes([(n.text, n.saved_at) for n in found])
+            print(f"Found {len(found)} note(s): added {added}, skipped {skipped} already there. "
+                  "Nothing in the folder was changed.")
+            return EXIT_OK
+        notes = store.notes(args.limit)
+        if not notes:
+            print("No notes yet.")
+        for n in notes:
+            when = n.created_at.astimezone().strftime("%Y-%m-%d %H:%M")
+            first = n.text.strip().splitlines()[0][:80]
+            print(f"{when}  {n.title + ': ' if n.title else ''}{first}  [{n.source}]")
+        return EXIT_OK
+    finally:
+        store.close()
+
+
 def _cmd_plan(args: argparse.Namespace) -> int:
     store = core.open_store()
     try:
@@ -1144,6 +1170,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_prm = plan_sub.add_parser("rm", help="Delete an item")
     p_prm.add_argument("item_id")
 
+
+    p_notes = sub.add_parser("notes",
+                             help="Your notes (one notebook for the notch and Studio)")
+    p_notes.set_defaults(func=_cmd_notes, action="list", limit=20)
+    notes_sub = p_notes.add_subparsers(dest="action")
+    p_nlist = notes_sub.add_parser("list", help="Newest notes (default)")
+    p_nlist.add_argument("--limit", type=int, default=20)
+    p_nimp = notes_sub.add_parser("import", help="Copy the notch app's old daily note files in "
+                                  "(skips ones already there; changes nothing in the folder)")
+    p_nimp.add_argument("folder", help='e.g. "~/Documents/Ezra Notes"')
 
     p_acc = sub.add_parser("access", help="Choose which files and folders Ezra may use")
     acc_sub = p_acc.add_subparsers(dest="action")

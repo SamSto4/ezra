@@ -24,6 +24,7 @@ from ezra.contracts import (
     ModelInvocation,
     Note,
     PlanItem,
+    PlanSource,
     StandardDepartmentResult,
     TaskEnvelope,
     TaskStatus,
@@ -661,6 +662,41 @@ class Store(metaclass=_ThreadSafe):
                                                      _ts(note.updated_at), note.model_dump_json()))
             self._plan_event("note_added", id=note.id, title=note.title, source=note.source)
         return note
+
+    @staticmethod
+    def _note_key(text: str, at: datetime) -> tuple[str, str]:
+        # Same words (ignoring case and outer spaces) saved in the same UTC minute = same note.
+        minute = at.astimezone(UTC).replace(second=0, microsecond=0)
+        return text.strip().casefold(), minute.isoformat()
+
+    def import_notes(self, items: list[tuple[str, datetime]],
+                     source: PlanSource = PlanSource.CLICKER) -> tuple[int, int]:
+        """Add notes with their original times, skipping ones already in the notebook.
+
+        Safe to run again and again: returns (added, skipped). One `notes_imported` event,
+        not one per note, so a big first import doesn't flood the activity feed.
+        """
+        rows = self.conn.execute("SELECT record FROM notes").fetchall()
+        seen = {self._note_key(n.text, n.created_at)
+                for n in (Note.model_validate_json(r["record"]) for r in rows)}
+        added = skipped = 0
+        with self.conn:
+            for text, at in items:
+                key = self._note_key(text, at)
+                if key in seen or not text.strip():
+                    skipped += 1
+                    continue
+                seen.add(key)
+                note = Note(text=text.strip(), source=source, created_at=at.astimezone(UTC),
+                            updated_at=at.astimezone(UTC))
+                self.conn.execute("INSERT INTO notes (id, created_at, updated_at, record) "
+                                  "VALUES (?, ?, ?, ?)",
+                                  (note.id, _ts(note.created_at), _ts(note.updated_at),
+                                   note.model_dump_json()))
+                added += 1
+            if added:
+                self._plan_event("notes_imported", added=added, skipped=skipped, source=source)
+        return added, skipped
 
     def get_note(self, note_id: str) -> Note | None:
         row = self.conn.execute("SELECT record FROM notes WHERE id=?", (note_id,)).fetchone()

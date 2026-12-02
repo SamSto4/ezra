@@ -155,6 +155,23 @@ class PlanPatch(BaseModel):
     note_id: str | None = None
 
 
+class ImportedNoteBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    text: str
+    saved_at: datetime  # must carry a time zone, e.g. "2026-11-10T09:41:00+02:00"
+
+
+class NotesImportBody(BaseModel):
+    """Notes the notch app saved on its own (offline or before the merge)."""
+
+    model_config = {"extra": "forbid"}
+    notes: list[ImportedNoteBody]
+    source: PlanSource = PlanSource.CLICKER
+
+
+MAX_NOTES_PER_IMPORT = 5000
+
+
 class NoteBody(BaseModel):
     model_config = {"extra": "forbid"}
     text: str
@@ -711,6 +728,23 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
         finally:
             store.close()
         return {"note": _dump(note), "cost_usd": inv.actual_cost_usd or 0.0}
+
+    @app.post("/api/notes/import")
+    def notes_import(body: NotesImportBody) -> dict[str, int]:
+        # Safe to repeat: notes already in the notebook (same words, same minute) are skipped.
+        from ezra.notes_import import MAX_IMPORT_TEXT_CHARS
+        if len(body.notes) > MAX_NOTES_PER_IMPORT:
+            raise HTTPException(400, f"Send at most {MAX_NOTES_PER_IMPORT} notes at a time.")
+        items = []
+        for n in body.notes:
+            if n.saved_at.tzinfo is None:
+                raise HTTPException(400, "Every saved_at needs a time zone.")
+            if len(n.text) > MAX_IMPORT_TEXT_CHARS:
+                raise HTTPException(400, f"A note can be at most {MAX_IMPORT_TEXT_CHARS} "
+                                         "characters.")
+            items.append((n.text, n.saved_at))
+        added, skipped = with_store(lambda s: s.import_notes(items, body.source))
+        return {"added": added, "skipped": skipped}
 
     @app.delete("/api/notes/{note_id}")
     def note_delete(note_id: str) -> dict[str, Any]:

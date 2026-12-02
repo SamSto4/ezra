@@ -18,7 +18,8 @@ def wire(tmp_path, monkeypatch, git_repo):
         monkeypatch.setattr(core, "open_store", lambda: Store(db))
         real_open_gateway, real_ask = core.open_gateway, core.ask
         monkeypatch.setattr(core, "open_gateway", lambda store: real_open_gateway(store, client))
-        monkeypatch.setattr(core, "ask", lambda gw, req: real_ask(gw, req, project=git_repo))
+        monkeypatch.setattr(core, "ask",
+                            lambda gw, req, **kw: real_ask(gw, req, project=git_repo, **kw))
         return db
     return _wire
 

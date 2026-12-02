@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 import anthropic
 
-from ezra import core, planner
+from ezra import core, memory, planner
 from ezra.contracts import AcceptanceCriterion, ModelInvocation
 from ezra.gateway import BudgetHold, GatewayError, MissingCredentials, ModelRefusal
-from ezra.intake import IntakeError, Route
+from ezra.intake import MAX_IMAGE_BYTES, Image, IntakeError, Route
 
 EXIT_OK, EXIT_ERROR, EXIT_HOLD = 0, 1, 2
 
@@ -36,7 +37,11 @@ def _criterion_line(c: AcceptanceCriterion) -> str:
 def _cmd_ask(args: argparse.Namespace) -> int:
     store = core.open_store()
     try:
-        result = core.ask(core.open_gateway(store), " ".join(args.request))
+        images = [_load_image(p) for p in (args.image or [])]
+        result = core.ask(core.open_gateway(store), " ".join(args.request), images=images)
+    except (OSError, ValueError) as e:
+        print(f"Couldn't attach that image: {e}", file=sys.stderr)
+        return EXIT_ERROR
     except MissingCredentials as e:
         print(str(e), file=sys.stderr)
         return EXIT_ERROR
@@ -60,8 +65,12 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     finally:
         store.close()
 
-    if result.route is Route.DIRECT:
+    if result.route in (Route.DIRECT, Route.MEMORY):
         print(result.answer)
+        for row in result.remembered:
+            print(f"  saved {row['memory_id']}: {row['text']}")
+        for mid in result.forgotten:
+            print(f"  forgot {mid}")
     elif result.route is Route.UNSUPPORTED:
         print(f"Ezra can't do this yet: {result.unsupported_reason}")
     else:
@@ -75,6 +84,49 @@ def _cmd_ask(args: argparse.Namespace) -> int:
             print(f"  constraint: {rule}")
         print(f"Run it with: ezra run {env.task_id}    See it: ezra task {env.task_id}")
     print(f"[{result.route}] " + _footer(result.invocations), file=sys.stderr)
+    return EXIT_OK
+
+
+IMAGE_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                  ".webp": "image/webp", ".gif": "image/gif"}
+
+
+def _load_image(path: str) -> Image:
+    p = Path(path).expanduser()
+    media_type = IMAGE_SUFFIXES.get(p.suffix.lower())
+    if media_type is None:
+        raise ValueError(f"{p.name}: use a PNG, JPEG, WebP or GIF file")
+    data = p.read_bytes()
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError(f"{p.name} is over 5 MB")
+    return Image(media_type=media_type, data=data)
+
+
+def _cmd_memory(args: argparse.Namespace) -> int:
+    store = core.open_store()
+    try:
+        if args.action == "add":
+            row = memory.remember(store, " ".join(args.text), "cli")
+            print(f"Saved {row['memory_id']}: {row['text']}")
+        elif args.action == "edit":
+            row = memory.edit(store, args.memory_id, " ".join(args.text), "cli")
+            print(f"Updated {row['memory_id']} (v{row['version']}): {row['text']}")
+        elif args.action == "forget":
+            if not memory.forget(store, args.memory_id, "cli"):
+                print(f"No memory '{args.memory_id}'.", file=sys.stderr)
+                return EXIT_ERROR
+            print(f"Forgot {args.memory_id}. It stays in the history.")
+        else:
+            rows = store.list_memories()
+            if not rows:
+                print('Ezra remembers nothing yet. Try: ezra ask "remember that ..."')
+            for r in rows:
+                print(f"{r['memory_id']}  {r['created_at'][:10]}  [{r['source']}]  {r['text']}")
+    except memory.MemoryError_ as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        store.close()
     return EXIT_OK
 
 
@@ -614,7 +666,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     p_ask = sub.add_parser("ask", help="Ask Ezra a question or give it a coding task")
     p_ask.add_argument("request", nargs="+")
+    p_ask.add_argument("--image", action="append", metavar="PATH",
+                       help="Attach an image (PNG, JPEG, WebP or GIF); repeat for more")
     p_ask.set_defaults(func=_cmd_ask)
+    p_mem = sub.add_parser("memory", help="What Ezra remembers about you")
+    p_mem.set_defaults(func=_cmd_memory, action="list")
+    mem_sub = p_mem.add_subparsers(dest="action")
+    mem_sub.add_parser("list", help="List remembered facts (default)")
+    p_madd = mem_sub.add_parser("add", help="Remember a fact")
+    p_madd.add_argument("text", nargs="+")
+    p_medit = mem_sub.add_parser("edit", help="Change a fact")
+    p_medit.add_argument("memory_id")
+    p_medit.add_argument("text", nargs="+")
+    p_mforget = mem_sub.add_parser("forget", help="Forget a fact (kept in history)")
+    p_mforget.add_argument("memory_id")
     p_task = sub.add_parser("task", help="Show a saved task")
     p_task.add_argument("task_id")
     p_task.set_defaults(func=_cmd_task)

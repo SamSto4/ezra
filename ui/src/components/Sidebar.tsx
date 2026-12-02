@@ -9,6 +9,7 @@ const NAV: { view: Route["view"]; label: string; icon: string }[] = [
   { view: "tasks", label: "Tasks", icon: "M4 6h16M4 12h16M4 18h10" },
   { view: "approvals", label: "Approvals", icon: "M5 12.5l4 4L19 7" },
   { view: "lessons", label: "Lessons", icon: "M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5zM20 5.5A1.5 1.5 0 0 0 18.5 4H13v16h5.5a1.5 1.5 0 0 0 1.5-1.5z" },
+  { view: "memory", label: "Memory", icon: "M7 3.5h10a1 1 0 0 1 1 1V21l-6-4-6 4V4.5a1 1 0 0 1 1-1z" },
   { view: "system", label: "Settings & info", icon: "M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4" },
 ];
 

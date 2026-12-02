@@ -47,7 +47,8 @@ This file brings a new agent up to speed on everything done so far. Read it firs
 - **Runtime data:** `.ezra/` (gitignored) holds `ezra.db` (SQLite), `checkpoints.db` (LangGraph state) and `worktrees/`.
 - **`playground/`:** a separate git repo, gitignored, containing a tiny `textkit` package. It's Code Joe's practice target.
 - **CLI:**
-  - `ezra ask "…"`: intake. It answers a question, creates a coding task, or says the request isn't supported.
+  - `ezra ask "…" [--image PATH ...]`: intake. It answers a question, creates a coding task, saves or forgets a memory, or says the request isn't supported. Links in the request are read first (web references); up to 4 images can be attached.
+  - `ezra memory [list|add|edit|forget]`: what Ezra remembers about the user (facts). See `docs/references-memory-map.md`.
   - `ezra task <id>`: shows a task, its spend, its Guardian reviews and its events.
   - `ezra run <task_id> [--task-budget X]`: runs Code Joe and Guardian. `X` can only *lower* the cap.
   - `ezra approve <approval_id> [--extend X]` and `ezra reject <approval_id>`: answer a budget HOLD and resume the task, even from a new process.
@@ -118,6 +119,8 @@ Details and live results are in `docs/phase-1-plan.md` §9.
   - **Design:** the user's own **Volt** system (cobalt and lime, Space Grotesk and Inter), built from Awwwards references. The signature piece is the **Ezra orbit**. The brief is `docs/ui/awwwards-brief.md`.
   - **Pages:** Home (ask box, cost per success, orbit), Agents, Tasks, a task page (pipeline line, counters, ledger trace, diff, reviews with their rule explained), Approvals (with an extension amount) and System (routing, prices, limits, verdict table, decisions).
   - **Design tooling:** use the Awwwards MCP server for all UI and motion work. It's installed user-wide.
+
+- **References, memory and the live map (2026-11-29, branch `claude/project-thread-m8546g`):** web pages from links (`references.py`, safe fetch), up to 4 images per ask, memory facts (`memory.py`, intake route `memory`, Memory page), tool events and `/api/map` (`agent_map.py`) for the live map. Details in `docs/references-memory-map.md`. More languages (TS/JS/CSS) is planned but needs the user's yes (Guardian Tier 1 + path guard).
 
 ## 6. Research and the planned experiment
 

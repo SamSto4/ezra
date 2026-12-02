@@ -169,11 +169,14 @@ export interface TaskDetail {
 }
 
 export interface AskResult {
-  route: "direct" | "code" | "unsupported";
+  route: "direct" | "code" | "unsupported" | "memory";
   answer: string | null;
   unsupported_reason: string | null;
   title: string | null;
   task: { task_id: string; description: string; acceptance_criteria: Criterion[] } | null;
+  remembered?: MemoryFact[];
+  forgotten?: string[];
+  request_id?: string;
   cost_usd: number;
 }
 
@@ -213,6 +216,63 @@ export interface Note {
   updated_at: string;
 }
 
+/** One picture sent with a request: base64 without the data: prefix. */
+export interface AskImage {
+  base64: string;
+  media_type: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+}
+
+/** A fact the user asked Ezra to remember (src/ezra/memory.py). */
+export interface MemoryFact {
+  memory_id: string;
+  text: string;
+  source: string;
+  active: number; // 1 or 0
+  version: number;
+  created_at: string;
+  updated_at: string;
+  last_used_at: string | null;
+}
+
+export interface MemoryView {
+  facts: MemoryFact[];
+  in_context: string[];
+  block_chars: number;
+  max_block_chars: number;
+  lessons_active: number;
+}
+
+export interface MemoryHistoryRow {
+  version: number;
+  action: "saved" | "edited" | "forgotten" | string;
+  text: string;
+  source: string;
+  created_at: string;
+}
+
+/** The live map (src/ezra/agent_map.py). */
+export interface MapNode {
+  id: string;
+  kind: "agent" | "tool";
+  label: string;
+  does: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  active: boolean;
+  last_at: string | null;
+}
+
+export interface MapData {
+  task_id: string | null;
+  title: string | null;
+  centre: { model: string | null; context_tokens: number; context_window: number; context_pct: number };
+  nodes: MapNode[];
+  totals: { calls: number; input_tokens: number; output_tokens: number; cost_usd: number };
+  last_event_id: number;
+}
+
 export interface EzraEvent {
   id: number;
   task_id: string | null;
@@ -248,7 +308,15 @@ export const api = {
   board: () => call<Record<string, BoardRow[]>>("/api/agents/board"),
   system: () => call<SystemInfo>("/api/system"),
   diff: (id: string) => call<{ branch: string; diff: string; truncated?: boolean; note?: string }>(`/api/tasks/${id}/diff`),
-  ask: (request: string) => post<AskResult>("/api/ask", { request }),
+  ask: (request: string, images: AskImage[] = []) =>
+    post<AskResult>("/api/ask", images.length ? { request, images } : { request }),
+  map: (taskId?: string | null) =>
+    call<MapData>(taskId ? `/api/map?task_id=${encodeURIComponent(taskId)}` : "/api/map"),
+  memory: () => call<MemoryView>("/api/memory"),
+  memoryHistory: (id: string) => call<MemoryHistoryRow[]>(`/api/memory/${encodeURIComponent(id)}/history`),
+  remember: (text: string) => post<MemoryFact>("/api/memory", { text }),
+  editMemory: (id: string, text: string) => post<MemoryFact>(`/api/memory/${encodeURIComponent(id)}`, { text }),
+  forgetMemory: (id: string) => post<{ forgotten: string }>(`/api/memory/${encodeURIComponent(id)}/forget`),
   run: (id: string, cap?: number, memory?: string) =>
     post<Job>(`/api/tasks/${id}/run`, cap || memory ? { task_budget_usd: cap ?? null, memory: memory ?? null } : undefined),
   learn: (id: string) => post<Job>(`/api/tasks/${id}/learn`),

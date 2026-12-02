@@ -80,7 +80,11 @@ def tool_definitions() -> list[dict[str, Any]]:
 
 
 class FileTools:
-    def __init__(self, root: Path, role: Role):
+    def __init__(self, root: Path, role: Role,
+                 on_call: Callable[[dict[str, Any]], None] | None = None):
+        """on_call gets one small dict per tool call (tool, path, ok), for the trace and
+        the live map. It never sees file contents."""
+        self.on_call = on_call
         self.root = Path(root).resolve()
         self.guard = PathGuard(self.root, role)
         self.role = role
@@ -97,6 +101,14 @@ class FileTools:
 
     def run(self, name: str, raw_input: Any) -> tuple[str, bool]:
         """Returns (result text, is_error). Never raises for bad input or blocked paths."""
+        text, is_error = self._run(name, raw_input)
+        if self.on_call is not None:
+            path = raw_input.get("path") if isinstance(raw_input, dict) else None
+            self.on_call({"tool": name, "role": str(self.role),
+                          "path": path if isinstance(path, str) else None, "ok": not is_error})
+        return text, is_error
+
+    def _run(self, name: str, raw_input: Any) -> tuple[str, bool]:
         model = _INPUTS.get(name)
         if model is None:
             return f"Unknown tool '{name}'.", True

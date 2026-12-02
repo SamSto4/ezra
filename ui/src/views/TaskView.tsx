@@ -1,7 +1,8 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { AGENT, agentOfOperation, agentOfStep } from "../agents";
-import { api, usd, type SystemInfo, type TaskDetail, type TraceRow } from "../api";
+import { api, usd, type EzraEvent, type SystemInfo, type TaskDetail, type TraceRow } from "../api";
 import { Meter, Panel, StatusDot, useFresh, VerdictBadge } from "../components/bits";
+import { LiveMap } from "../components/LiveMap";
 import { Pipeline, type NodeKey } from "../components/Pipeline";
 import {
   eventSentence, IMPORTANCE, modelName, OPERATION_LABEL, taskName, taskSummary,
@@ -15,8 +16,8 @@ const CONTEXT_LABEL: Record<string, string> = {
   diff: "The changes",
 };
 
-export function TaskView({ id, tick, onChange, system }:
-  { id: string; tick: number; onChange: () => void; system: SystemInfo | null }) {
+export function TaskView({ id, tick, onChange, system, events = [] }:
+  { id: string; tick: number; onChange: () => void; system: SystemInfo | null; events?: EzraEvent[] }) {
   const [cap, setCap] = useState("");
   const [learnOn, setLearnOn] = useState(false);
   const [diff, setDiff] = useState<{ diff: string; note?: string; truncated?: boolean } | null>(null);
@@ -130,6 +131,11 @@ export function TaskView({ id, tick, onChange, system }:
         <Pipeline rows={t.rows} running={!!job} status={t.status} selected={focus?.key ?? null}
                   onSelect={(key, steps) => setFocus(key ? { key, steps } : null)} />
         <Counters t={t} limits={system?.limits} />
+      </Panel>
+
+      <Panel title="Live map" flat style={{ marginTop: 16 }}
+             right={<span className="muted small">Hover or tab to a circle to see what it did</span>}>
+        <LiveMap taskId={id} events={events} showTitle={false} />
       </Panel>
 
       <div className="grid2">

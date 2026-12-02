@@ -192,7 +192,8 @@ in that final reply.
 
 
 def build(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktree: Path,
-          feedback: str = "") -> AgentRun:
+          feedback: str = "", on_tool: Callable[[dict[str, Any]], None] | None = None
+          ) -> AgentRun:
     user = (f"## Task\n{env.description}\n\n## Plan\n{plan.summary}\n"
             + "\n".join(f"{i}. {s}" for i, s in enumerate(plan.steps, 1))
             + f"\n\n## Interface spec\n{interface_text(plan.interface)}"
@@ -204,7 +205,8 @@ def build(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktree: Pat
         user += f"\n\n## Fix needed (your previous attempt failed checks)\n{feedback}"
         context.append(("fix_feedback", feedback))
     return run_agent(call, operation="builder.implement", department=Department.BUILDER,
-                     system=BUILD_SYSTEM, user=user, tools=FileTools(worktree, Role.BUILDER),
+                     system=BUILD_SYSTEM, user=user,
+                     tools=FileTools(worktree, Role.BUILDER, on_tool),
                      max_turns=AGENT_MAX_TURNS, max_tokens=AGENT_MAX_TOKENS,
                      task_id=env.task_id, context=context)
 
@@ -228,7 +230,8 @@ When you're done, reply with one or two sentences. Don't call tools in that fina
 
 
 def write_tests(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktree: Path,
-                feedback: str = "") -> AgentRun:
+                feedback: str = "", on_tool: Callable[[dict[str, Any]], None] | None = None
+                ) -> AgentRun:
     user = (f"## Test file to write\n{plan.test_file}\n\n## Interface spec\n"
             f"{interface_text(plan.interface)}\n\n## Criteria to test\n"
             f"{criteria_text(env.acceptance_criteria, only=Verification.TEST)}")
@@ -238,7 +241,8 @@ def write_tests(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktre
         user += f"\n\n## Fix needed (your previous tests were judged wrong)\n{feedback}"
         context.append(("fix_feedback", feedback))
     return run_agent(call, operation="tester.write_tests", department=Department.TESTER,
-                     system=TEST_SYSTEM, user=user, tools=FileTools(worktree, Role.TESTER),
+                     system=TEST_SYSTEM, user=user,
+                     tools=FileTools(worktree, Role.TESTER, on_tool),
                      max_turns=AGENT_MAX_TURNS, max_tokens=AGENT_MAX_TOKENS,
                      task_id=env.task_id, context=context)
 

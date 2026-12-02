@@ -9,6 +9,7 @@ import math
 import os
 import socket
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
+from ezra import memory, references
 from ezra.benchmarks import BenchmarkScore, ReferenceExample, load_examples
 from ezra.benchmarks import score as score_benchmark
 from ezra.code_joe.graph import Context, build_graph
@@ -36,6 +38,7 @@ from ezra.contracts import (
     StandardDepartmentResult,
     TaskEnvelope,
     TaskStatus,
+    new_id,
 )
 from ezra.gateway import Gateway
 from ezra.intake import Image, IntakeResult, run_intake
@@ -43,6 +46,7 @@ from ezra.learner.curator import retire
 from ezra.learner.loop import LearnOutcome, learn_from_task
 from ezra.learner.retrieval import LessonProvider, lessons_for_query
 from ezra.pricing import load_pricing
+from ezra.references import PageRef
 from ezra.store import Store
 from ezra.trace import Trace, build_trace
 
@@ -61,10 +65,22 @@ def open_gateway(store: Store, client: Any = None) -> Gateway:
 
 
 def ask(gateway: Gateway, request: str, project: Path = PLAYGROUND_DIR, *,
-        image: Image | None = None) -> IntakeResult:
-    """Route a request: answer it, turn it into a task for Code Joe, or explain why not.
-    `image` is an optional screenshot the intake call sees (its bytes are never stored)."""
-    return run_intake(gateway, request, project=project, limits=gateway.limits, image=image)
+        image: Image | None = None, images: list[Image] | None = None,
+        read_links: Callable[..., list[PageRef]] | None = references.read_links,
+        use_memory: bool = True) -> IntakeResult:
+    """Route a request: answer it, turn it into a task for Code Joe, save or forget a fact,
+    or explain why not.
+    - image/images: pictures the intake call sees (their bytes are never stored).
+    - read_links: reads the web pages linked in the request first (None skips that).
+    - use_memory: give intake the facts Ezra remembers about the user."""
+    request_id = new_id("task")
+    pages = read_links(request, gateway.store, request_id) if read_links else []
+    facts = memory.facts_block(gateway.store) if use_memory else None
+    if facts is not None:
+        gateway.store.log_event(request_id, "memory_read", facts=len(facts.ids),
+                                left_out=facts.left_out)
+    return run_intake(gateway, request, project=project, limits=gateway.limits, image=image,
+                      images=images, pages=pages, facts=facts, request_id=request_id)
 
 
 def benchmark(kind: str, text: str) -> BenchmarkScore:

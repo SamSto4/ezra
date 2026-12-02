@@ -11,6 +11,7 @@ import { AgentsView } from "./views/AgentsView";
 import { SystemView } from "./views/SystemView";
 import { LessonsView } from "./views/LessonsView";
 import { StudioView } from "./views/StudioView";
+import { MemoryView } from "./views/MemoryView";
 import { ActivityPanel } from "./components/ActivityPanel";
 
 // Two spaces in one app. "Notes & Planner" (plan, notes) is where Ezra Studio opens;
@@ -24,12 +25,13 @@ export type Route =
   | { view: "agents" }
   | { view: "system" }
   | { view: "lessons" }
+  | { view: "memory" }
   | { view: "task"; id: string };
 
 export type Space = "studio" | "agents";
 export const spaceOf = (r: Route): Space => (r.view === "plan" || r.view === "notes" ? "studio" : "agents");
 
-const SIMPLE = ["plan", "notes", "overview", "tasks", "approvals", "agents", "system", "lessons"] as const;
+const SIMPLE = ["plan", "notes", "overview", "tasks", "approvals", "agents", "system", "lessons", "memory"] as const;
 
 export function parseHash(hash = window.location.hash): Route {
   const h = hash.replace(/^#\/?/, "");
@@ -125,8 +127,9 @@ export default function App() {
             {route.view === "agents" && <AgentsView tick={tick} events={events} onChange={bump} />}
             {route.view === "system" && <SystemView system={system} status={status} />}
             {route.view === "lessons" && <LessonsView tick={tick} onChange={bump} />}
+            {route.view === "memory" && <MemoryView tick={tick} onChange={bump} />}
             {route.view === "approvals" && <ApprovalsView tick={tick} onChange={bump} />}
-            {route.view === "task" && <TaskView id={route.id} tick={tick} onChange={bump} system={system} />}
+            {route.view === "task" && <TaskView id={route.id} tick={tick} onChange={bump} system={system} events={events} />}
           </div></main>
           <aside className="rail" hidden={route.view === "agents"}>
             <ActivityPanel events={events} tasks={tasks} />

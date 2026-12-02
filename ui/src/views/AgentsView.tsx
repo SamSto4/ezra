@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AGENT, agentOfOperation, type AgentId } from "../agents";
 import { api, usd, type AgentInfo, type BoardRow, type EzraEvent } from "../api";
 import { ago, Eyebrow, Panel } from "../components/bits";
-import { Orbit } from "../components/Orbit";
+import { LiveMap } from "../components/LiveMap";
 import { eventSentence, modelName, taskName } from "../humanize";
 
 /** Agents with a model call in flight right now, from the live event stream. */
@@ -19,6 +19,10 @@ export function busyAgents(events: EzraEvent[]): Set<AgentId> {
 }
 
 const ORDER: AgentId[] = ["intake", "code_joe", "builder", "tester", "checks", "guardian", "learner"];
+// The live map names two agents differently from the roster.
+const MAP_ID: Partial<Record<AgentId, string>> = { code_joe: "planner", checks: "sandbox" };
+const FROM_MAP: Record<string, AgentId> = { planner: "code_joe", sandbox: "checks", intake: "intake",
+  builder: "builder", tester: "tester", guardian: "guardian", learner: "learner" };
 const STATE: Record<string, { word: string; cls: string }> = {
   working: { word: "Working on it", cls: "live" },
   done: { word: "Done its part", cls: "met" },
@@ -77,9 +81,14 @@ export function AgentsView({ tick, events, onChange }: { tick: number; events: E
         </div>
       )}
 
+      <Panel flat title="Live map" className="agents-map"
+             right={<span className="muted small">Follows your latest request. Tap an agent to see its work below.</span>}>
+        <LiveMap events={events} selected={MAP_ID[pick] ?? pick}
+                 onPick={(id) => { const a = FROM_MAP[id]; if (a) setPick(a); }} />
+      </Panel>
+
       <div className="ws-grid">
         <Panel flat title="Team" body={false} className="ws-picker">
-          <Orbit agents={agents} busy={busy} selected={pick} onPick={(id) => setPick(id)} compact />
           <ul className="agent-list" aria-label="Agents">
             {ORDER.map((id) => {
               const r = board?.[id] ?? [];

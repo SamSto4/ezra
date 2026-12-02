@@ -3,6 +3,10 @@
 Routes:
 - direct:      answer now (Tier 0, no review). Also used to ask a clarifying question.
 - code:        write Acceptance Criteria and create a TaskEnvelope for Code Joe.
+- act:         work on the user's files, Google Drive/Docs/Sheets or Google Calendar; goes
+               to Artifact Creator (build order v2, Stage A).
+- chain:       2-4 steps across departments, run in order, each step seeing the earlier
+               steps' results (e.g. "read my spec doc, then build it").
 - unsupported: explain that the capability isn't built yet.
 
 One call does routing, answering and criteria writing, which is cheaper than three calls.
@@ -45,7 +49,17 @@ MAX_CRITERIA = 8
 class Route(StrEnum):
     DIRECT = "direct"
     CODE = "code"
+    ACT = "act"
+    CHAIN = "chain"
     UNSUPPORTED = "unsupported"
+
+
+class StepRoute(StrEnum):
+    CODE = "code"
+    ACT = "act"
+
+
+MAX_STEPS = 4
 
 
 # -- what the model returns ------------------------------------------------------
@@ -61,6 +75,12 @@ class DraftCriterion(BaseModel):
     required_evidence: str
 
 
+class ChainStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    route: StepRoute
+    description: str
+
+
 class IntakeDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     route: Route
@@ -70,6 +90,7 @@ class IntakeDecision(BaseModel):
     acceptance_criteria: list[DraftCriterion]
     constraints: list[str]
     unsupported_reason: str = Field(description="unsupported: what's missing. Otherwise empty.")
+    steps: list[ChainStep] = Field(default_factory=list, description="chain only")
 
 
 _ENUM = lambda e: {"type": "string", "enum": [m.value for m in e]}  # noqa: E731
@@ -97,9 +118,15 @@ SCHEMA = {
         }},
         "constraints": {"type": "array", "items": {"type": "string"}},
         "unsupported_reason": {"type": "string"},
+        "steps": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"route": _ENUM(StepRoute), "description": {"type": "string"}},
+            "required": ["route", "description"],
+            "additionalProperties": False,
+        }},
     },
     "required": ["route", "answer", "task_title", "task_description", "acceptance_criteria",
-                 "constraints", "unsupported_reason"],
+                 "constraints", "unsupported_reason", "steps"],
     "additionalProperties": False,
 }
 
@@ -118,9 +145,19 @@ how Ezra handles it, filling in the JSON schema you are given.
   tests). Ezra's coding department, Code Joe, will implement it on a separate git branch.
   Code Joe can read and write files in that project only. It can't install packages, reach
   the network, or touch any other repository.
+- "act": reading, editing or creating the user's own files (only ones the user allowed),
+  Google Drive files, Docs and Sheets, or reading and booking Google Calendar events. Ezra's
+  Artifact Creator does it with tools; Guardian checks every change first, and anything
+  involving other people or deleting asks the user. Put the goal, with every detail the user
+  gave (names, dates, times, file names), in "task_description".
+- "chain": the request needs 2-4 steps in different departments, in order, where a later
+  step uses an earlier step's result (for example: read a spec in Google Docs, then build it
+  in the project; or build a feature, then add a note about it to a doc). Fill "steps", each
+  with route "code" or "act" and a self-contained description. Don't chain what one "act"
+  can do alone: Artifact Creator can read and then change in one task.
 - "unsupported": anything needing capabilities Ezra doesn't have yet: email, messaging,
-  calendars, web browsing or live data, files outside the project, purchases, or changes to
-  other repositories. Explain briefly in "unsupported_reason".
+  web browsing or live data, purchases, or changes to other repositories. Explain briefly
+  in "unsupported_reason".
 
 Leave fields that don't apply to the chosen route empty ("" or []).
 
@@ -213,6 +250,7 @@ class IntakeResult:
     unsupported_reason: str = ""
     envelope: TaskEnvelope | None = None
     task_title: str = ""
+    steps: list[ChainStep] = field(default_factory=list)
     invocations: list[ModelInvocation] = field(default_factory=list)
 
 
@@ -223,6 +261,15 @@ def problems_with(decision: IntakeDecision) -> list[str]:
         found.append('route "direct" needs a non-empty "answer"')
     if decision.route is Route.UNSUPPORTED and not decision.unsupported_reason.strip():
         found.append('route "unsupported" needs an "unsupported_reason"')
+    if decision.route is Route.ACT and not decision.task_description.strip():
+        found.append('route "act" needs a "task_description"')
+    if decision.route is Route.CHAIN:
+        if not 2 <= len(decision.steps) <= MAX_STEPS:
+            found.append(f'route "chain" needs between 2 and {MAX_STEPS} "steps"')
+        if any(not s.description.strip() for s in decision.steps):
+            found.append("every chain step needs a description")
+    elif decision.steps:
+        found.append('"steps" is only for route "chain"; leave it empty')
     if decision.route is not Route.CODE:
         return found
     crits = decision.acceptance_criteria
@@ -261,11 +308,13 @@ def system_prompt(with_example: bool = False) -> str:
 
 
 def run_intake(gateway: Gateway, request: str, *, project: Path, limits: Limits,
-               request_id: str | None = None, with_example: bool = False) -> IntakeResult:
+               request_id: str | None = None, with_example: bool = False,
+               memory_context: str = "") -> IntakeResult:
     request_id = request_id or new_id("task")
     system = system_prompt(with_example)
     summary = project_summary(project)
-    user_msg = f"{summary}\n\n## Request\n\n{request}"
+    user_msg = f"{summary}\n\n" + (f"{memory_context}\n\n" if memory_context else "") + \
+        f"## Request\n\n{request}"
     messages: list[dict] = [{"role": "user", "content": user_msg}]
     invocations: list[ModelInvocation] = []
 
@@ -273,7 +322,8 @@ def run_intake(gateway: Gateway, request: str, *, project: Path, limits: Limits,
         resp = gateway.call(operation=OPERATION, department=Department.EZRA,
                             system=system, messages=messages, max_tokens=MAX_TOKENS,
                             task_id=request_id,
-                            context=[("project_summary", summary), ("request", request)],
+                            context=[("project_summary", summary), ("request", request)]
+                            + ([("memory", memory_context)] if memory_context else []),
                             output_format={"type": "json_schema", "schema": SCHEMA})
         invocations.append(resp.invocation)
         if resp.truncated:
@@ -301,7 +351,16 @@ def run_intake(gateway: Gateway, request: str, *, project: Path, limits: Limits,
     result = IntakeResult(request_id=request_id, route=decision.route,
                           answer=decision.answer.strip(),
                           unsupported_reason=decision.unsupported_reason.strip(),
-                          task_title=decision.task_title.strip(), invocations=invocations)
+                          task_title=decision.task_title.strip(), invocations=invocations,
+                          steps=decision.steps if decision.route is Route.CHAIN else [])
+    if decision.route is Route.ACT:
+        result.envelope = TaskEnvelope(
+            task_id=request_id, target_department=Department.ARTIFACT_CREATOR,
+            description=decision.task_description.strip(),
+            constraints=decision.constraints, counters=LoopCounters.from_limits(limits),
+            budget=Budget(task_limit_usd=limits.task_budget_usd,
+                          daily_limit_usd=limits.daily_budget_usd))
+        gateway.store.save_task(result.envelope)
     if decision.route is Route.CODE:
         if summary == NO_PROJECT:
             raise IntakeError(f"can't create a coding task: no git project at {project}",

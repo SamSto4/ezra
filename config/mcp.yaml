@@ -1,0 +1,51 @@
+# MCP servers Artifact Creator may use (build order v2, Stage A).
+# Every tool has an action class. A tool that isn't listed counts as `ask` (D-009: when
+# unsure, use the higher level).
+#   read  - looks only; runs freely, no Guardian pre-check
+#   write - changes your own things, undoable (file backups, Google version history);
+#           Guardian checks the plan first, then it runs and Ezra tells you
+#   ask   - irreversible, or involves other people (D-009 Level 1); Guardian checks the plan,
+#           then Ezra asks you and runs exactly that plan only after your yes
+# `ask_if`: argument names that, when non-empty, raise a tool to `ask` (e.g. calendar guests).
+# `verify`: how Guardian Tier 1 checks a change really happened, afterwards.
+version: mcp-v2
+servers:
+  files:
+    kind: builtin            # Ezra's own ezra-files server, run in-process
+    enabled: true
+    tools:
+      list_allowed: read
+      list_folder: read
+      read_file: read
+      write_file: write
+      edit_file: write
+      create_file: write
+    verify: files
+
+  google:
+    kind: builtin            # Ezra's own ezra-google server (normal Google APIs, any account)
+    enabled: false           # turn on after `ezra google connect`
+    tools:
+      search_files: read
+      get_file: read
+      read_file: read
+      read_range: read
+      list_events: read
+      get_event: read
+      create_doc: write
+      append_to_doc: write
+      replace_in_doc: write
+      update_range: write
+      append_rows: write
+      create_event: {class: write, ask_if: [attendees]}
+      update_event: {class: write, ask_if: [attendees]}
+      delete_event: ask       # deleting is Level 1
+    verify:
+      create_doc:     {tool: get_file, id_arg: file_id, id_keys: [id]}
+      append_to_doc:  {tool: get_file, id_arg: file_id, id_keys: [id]}
+      replace_in_doc: {tool: get_file, id_arg: file_id, id_keys: [id]}
+      update_range:   {tool: get_file, id_arg: file_id, id_keys: [id]}
+      append_rows:    {tool: get_file, id_arg: file_id, id_keys: [id]}
+      create_event:   {tool: get_event, id_arg: event_id, id_keys: [id]}
+      update_event:   {tool: get_event, id_arg: event_id, id_keys: [id]}
+      delete_event:   {tool: get_event, id_arg: event_id, id_keys: [id], expect_gone: true}

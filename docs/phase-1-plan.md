@@ -2,7 +2,7 @@
 
 **Goal:** one real coding request flows end to end: **User → Ezra → Code Joe (Builder + Tester) → Guardian → User**. Every model call is logged, and every step lands in a trace we can read in Phase 2.
 **Governed by:** [decisions.md](decisions.md) (D-001 to D-016).
-**Status:** Approved. M1–M6 are done; see section 9. D-017 (rerun cap for fixable REVISEs) is waiting on the user.
+**Status:** Approved. M1–M6 are done; see section 9. D-020 (rerun cap for fixable REVISEs) was decided 2026-11-22: no change, keep 1 correction cycle. Build order v2 (D-017) followed Phase 1; see decisions.md.
 
 ---
 
@@ -372,5 +372,5 @@ The steps are ordered so everything that needs **no API access** comes first. We
 - **Gateway hardening:** attribution writes happen inside the reservation's try/finally, and a failed reply-text write can't lose a billed call's invocation row.
 - **Workspace:** a leftover worktree from a cut-off setup is force-removed, and its branch deleted, only if that branch has no commits.
 - **Fixed along the way:** `ezra ask` no longer says "Code Joe starts working on tasks in M4"; it prints the run command.
-- **Open:** D-017. The user wants fixable REVISE findings rerun and important ones escalated to them. The cap on reruns is a loop-limit change (D-009 Level 1), so it waits for the user's number. Until then the one-correction rule (D-004) stands.
+- **Decided:** D-020 (first proposed as D-017). The user chose to keep the one-correction rule (D-004) and the current Guardian verdict rules; fixes a·b·c were not adopted.
 

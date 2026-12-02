@@ -55,6 +55,17 @@ This file brings a new agent up to speed on everything done so far. Read it firs
   - `ezra trace <id> [-v] [--text <hash>]`: the full timeline, with models, tokens, cost, verdicts and (with `-v`) prompt versions and injected context. Free to read.
   - `ezra run <id> --resume` / `ezra abandon <id>`: continue a cut-off task, or close a stuck one (it keeps the branch).
   - `ezra review <id>`: Guardian review for a task packaged before review existed.
+- **Build order v2 (D-017 to D-019), added 2026-11-22:**
+  - `ezra ask "…"` now also routes `act` (files, Google Drive/Docs/Sheets/Calendar → Artifact Creator, runs at once) and `chain` (2–4 steps across departments, stops at the first step that isn't done).
+  - `ezra act "…"`: Artifact Creator directly. `ezra approve|reject <id>` also answers its action approvals.
+  - `ezra access add|remove|list`: the file access list. `ezra files backups|undo <id>`.
+  - `ezra google connect --client-file <json>|status|disconnect`: sign in for `ezra-google` (then set `google: enabled: true` in `config/mcp.yaml`).
+  - `ezra mcp files|google`: run Ezra's MCP servers over stdio for other MCP clients.
+  - `ezra memory [list|add|edit|forget|pin|history|learn|import]`: Learner's memory; readable copy in `.ezra/memory/memory.md`.
+  - `ezra usage [--days N]`: tokens and cost by model family and operation.
+  - `ezra summary [--date YYYY-MM-DD]`: the daily summary, checked by Guardian.
+  - `ezra schedule add|list|pause|resume|remove|runs|tick|install`: scheduled workflows (launchd runs `tick` every 5 minutes).
+  - `ezra serve [--port 8766]`: the local API for the Clicker app (token in `.ezra/api_token`).
 
 ## 4. Decisions (full text in `docs/decisions.md`)
 
@@ -130,7 +141,7 @@ Details and live results are in `docs/phase-1-plan.md` §9.
 
 ## 7. Open items and carry-overs
 
-- **D-017 (waiting on the user):** the user wants fixable REVISE findings rerun until they meet the standards, and important ones (critical, or needing the user's input) escalated to them. The proposed cap is 3 correction cycles. This changes loop limits and Guardian verdict rows (D-002), so it needs an explicit yes on both the number and the rule change.
+- **D-020 (decided 2026-11-22: no change):** fixable REVISEs keep 1 correction cycle (D-004) and the Guardian verdict rows (D-002) stay as they are. Fixes a·b·c were not adopted; they can be proposed again with real task data.
 - **Unmerged branches (all Guardian PASS):** in `playground/`: `ezra/task_43299c6a98c1` (sentence_count), `ezra/task_a2656c048f23` (char_count, with a minor ruff import-order note), `ezra/task_2449616ff1c8` (top_words) and `ezra/task_6e70fb3a99e9` (longest_word). Merging is the user's call.
 - **Awaiting the user's yes (Guardian rule changes):**
   - If Guardian's own call fails, the task currently ends `failed`. Should it ESCALATE instead?

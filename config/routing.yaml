@@ -9,3 +9,10 @@ operations:
   tester.write_tests: {model: claude-sonnet-5-5, effort: medium}
   guardian.tier2:     {model: claude-opus-5-5,   effort: low}
   learner.reflect:    {model: claude-sonnet-5-5, effort: low}
+  guardian.action_check: {model: claude-opus-5-5, effort: low}
+  artifact.act:       {model: claude-sonnet-5-5, effort: medium}
+  learner.profile:    {model: claude-sonnet-5-5, effort: low}
+  learner.summarize:  {model: claude-sonnet-5-5, effort: low}
+  guardian.memory_check: {model: claude-opus-5-5, effort: low}
+  guardian.summary_check: {model: claude-opus-5-5, effort: low}
+  guardian.artifact_review: {model: claude-opus-5-5, effort: low}

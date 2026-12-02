@@ -1,0 +1,15 @@
+# Learner = Ezra's one memory about you (build order v2, Stage B).
+# Lives in .ezra/ (gitignored): the facts in ezra.db, a readable copy in .ezra/memory/memory.md.
+version: memory-v1
+# Words of memory put in front of a request (about 4 characters per token).
+context_token_cap: 400
+# Learn once this many new messages or reads are waiting (one model call per batch).
+learn_batch_min: 10
+# At most this many items per learning call (older ones wait for the next batch).
+learn_batch_max: 40
+# Characters of each thing Ezra reads that Learner may look at.
+read_excerpt_chars: 2000
+# Active facts kept at most; past this, the least-used inferred fact is retired.
+max_facts: 300
+# Inferred facts need this many separate pieces of evidence before Ezra uses them.
+inferred_min_evidence: 1

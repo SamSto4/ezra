@@ -23,6 +23,10 @@ Status values: **Accepted** (decided by the user) · **Proposed** (recommended, 
 | D-014 | Quality Rubric v1: versioned config, reweighted, anchors, critical failures, agent checks | Accepted |
 | D-015 | Builder can't change test configuration files | Accepted |
 | D-016 | Shrink a call to fit the budget before holding | Accepted |
+| D-017 | Build order v2: finish the full agent framework first | Accepted |
+| D-018 | Scope widened: Google, file access, Learner learns about the user, Mac app | Accepted |
+| D-019 | Guardian checks every agent task, and every change before it runs | Accepted |
+| D-020 | Rerun cap for fixable REVISEs, and Guardian fixes a·b·c | Decided: no change |
 
 ---
 
@@ -377,6 +381,62 @@ Requested by the user on 2026-11-21. It refines when D-009's Level 1 budget HOLD
 - The fit happens under the same lock as the budget reservation, so parallel calls can't race it.
 - Each fit is logged as a `budget_fit` event with the requested and fitted limits.
 - Spend still never passes the cap. The shrunk call's worst case is what gets reserved.
+
+---
+
+## D-017 — Build order v2  *(Accepted)*
+
+Decided by the user on 2026-11-22 ("let's go through all stages, one by one"). It replaces the rest of D-008's order: the framework is finished first, then everything is tested together. Error analysis, Standards (D-008 phases 2–3) and the two experiments (D-012) continue afterwards on the finished framework.
+
+| Stage | What |
+|-------|------|
+| A | MCP: Ezra's own files server and Google server, Artifact Creator (the agent that calls MCP), calendar rules, router v2 (`act` and `chain` routes) |
+| B | Learner as Ezra's one memory about the user |
+| C | Guardian ready: every agent task reviewed (D-019) |
+| D | Scheduled workflows, local API for the Clicker Mac app (the main interface), finish together |
+
+The detailed plan lives with the project notes, outside the repo.
+
+---
+
+## D-018 — Scope widened  *(Accepted)*
+
+Decided by the user on 2026-11-21/22. It updates D-010.
+
+| Topic | Before (D-010) | Now |
+|-------|----------------|-----|
+| Outside services | none | **Google** (Drive, Docs, Sheets, Calendar) through Ezra's own `ezra-google` MCP server over Google's normal APIs, so a regular Gmail account works. Google's hosted MCP servers need a Workspace Developer Preview account, so they aren't used. |
+| Files | the playground repo only | Files and folders **the user puts on the access list** (`ezra access add`), never Ezra's own code or data, `.git`, keys or `.env` files. Backup before every change, one-step undo, no delete tool. |
+| Learner's data | only messages to Ezra | The user's messages to Ezra **and** short excerpts of what Ezra's agents read. Never text read off the screen, never secrets. Learner is the **one** memory: the Clicker app keeps none of its own. Stored in `.ezra/` (gitignored), never pushed. |
+| Interface | CLI | CLI plus the **Clicker** Mac app (notch at the top of the screen) as the main interface, through a local API on 127.0.0.1 with a token. |
+| Providers | Claude only | Still Claude only for models. Google is a data and action provider, not a model provider. |
+
+Calendar rules (D-009 unchanged): events only on the user's own calendar with no guests are booked, then reported (Level 2 behaviour: do, then tell). Inviting other people, deleting events and any tool the policy doesn't list are Level 1: Ezra asks first and runs exactly the plan the user saw.
+
+---
+
+## D-019 — Guardian checks every agent task  *(Accepted)*
+
+Decided by the user on 2026-11-22 ("Guardian can check only agent tasks"). Plain chat answers stay Tier 0, as in D-007.
+
+| Department | Before it acts | After it finishes |
+|------------|----------------|-------------------|
+| Code Joe | — | Tier 1 + Tier 2 (unchanged) |
+| Artifact Creator | **Pre-check of every change** (D-007 #5): the policy class (read / write / ask) can only be raised, never lowered; Guardian may also block or turn a change into a question | Tier 1: every receipt checked against the real file, doc or event. Then Tier 2: was the request done, is the summary truthful? |
+| Learner | — | Guardian approves or rejects every proposed memory change; daily summaries are checked claim by claim, or the plain facts are shown instead |
+
+Unreadable Guardian answers never let something run: an action check becomes a question for the user, a memory check applies nothing, a summary check falls back to plain facts.
+
+---
+
+## D-020 — Rerun cap and Guardian fixes a·b·c  *(Decided: no change, 2026-11-22)*
+
+The user chose to keep the current rules. A fixable REVISE still gets **1** correction cycle (D-004), and the Guardian verdict rules (D-002) stay as they are. The three proposed fixes were not adopted:
+- (a) a Guardian call failure escalating instead of failing the task,
+- (b) only major or critical "needs the user" findings triggering row 2,
+- (c) a correction Builder can't act on escalating at once.
+
+They can be proposed again once real task data shows whether they matter (for example from the harder-task runs).
 
 ---
 

@@ -159,6 +159,11 @@ button, a, [role="button"] { touch-action: manipulation; }
 .week-item.done { opacity: 0.55; }
 .week-item.done .week-title { text-decoration: line-through; }
 .week-item.clash { background: var(--warn-fill); border-color: var(--ink); }
+/* Google Calendar events: read-only, marked with an indigo bar */
+.gcal-mark { width: 6px; height: 24px; margin-left: 9px; border-radius: 3px; background: var(--indigo); }
+.row.gcal .row-meta span:not(.time):not(.warn-text) { color: var(--indigo); }
+.week-item.gcal { border-left: 4px solid var(--indigo); }
+.cal-note { margin: 0 0 12px; text-transform: none; letter-spacing: 0; font-size: 12.5px; }
 .week-free { color: var(--line-strong); text-align: center; padding-top: 12px; }
 
 .skeleton-list { display: grid; gap: 10px; }

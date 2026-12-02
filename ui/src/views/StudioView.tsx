@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { api, type NoteSuggestion, type PlanClash, type PlanItem } from "../api";
+import { api, type CalendarStatus, type NoteSuggestion, type PlanClash, type PlanItem } from "../api";
 import { useFresh } from "../components/bits";
 import { addDays, clashText, dayName, greeting, hours, isoDay, localDate, when } from "../plan";
 import { NotesView } from "./NotesView";
@@ -73,6 +73,7 @@ function Planner({ today, tick, say }: { today: string; tick: number; say: (t: O
   const [items, setItems] = useState<PlanItem[] | null>(null);
   const [clashes, setClashes] = useState<PlanClash[]>([]);
   const [found, setFound] = useState<NoteSuggestion[]>([]);
+  const [calendar, setCalendar] = useState<CalendarStatus | null>(null);
   const [noteTitles, setNoteTitles] = useState<Map<string, string>>(new Map());
   const [error, setError] = useState("");
   const [text, setText] = useState("");
@@ -84,7 +85,7 @@ function Planner({ today, tick, say }: { today: string; tick: number; say: (t: O
 
   useEffect(() => {
     Promise.all([api.plan(today, 30), api.planClashes()])
-      .then(([p, c]) => { setItems(p.items); setClashes(c); setError(""); })
+      .then(([p, c]) => { setItems(p.items); setClashes(c); setCalendar(p.calendar ?? null); setError(""); })
       .catch((e) => setError(String(e).replace(/^Error: /, "")));
     // Notes feed the plan; if this part fails the plan still shows.
     Promise.all([api.planFromNotes(), api.notes()])
@@ -188,6 +189,8 @@ function Planner({ today, tick, say }: { today: string; tick: number; say: (t: O
           <h2 id="upcoming-h" className="section-label">Today & upcoming</h2>
           {items === null && !error && <div className="skeleton-list" aria-busy="true"><i /><i /><i /></div>}
           {items !== null && !list.length && <p className="empty">Nothing planned yet. Tell Ezra something above.</p>}
+          {calendar?.error && <p className="caption warn-text cal-note" role="status">{calendar.error}</p>}
+          {calendar?.connected && !calendar.error && <p className="caption cal-note">Includes your Google Calendar</p>}
           <PlanGroups items={list} today={today} clashIds={clashIds} newIds={newIds} toggle={toggle} remove={remove} noteTitles={noteTitles} />
           {!!found.length && <FoundInNotes found={found} today={today} act={fromNote} skip={skip} />}
         </section>
@@ -219,29 +222,32 @@ function PlanGroups({ items, today, clashIds, newIds, toggle, remove, noteTitles
           <ul className="rows">
             {g.items.map((i, n) => {
               const mine = clashIds.get(i.id) ?? [];
+              const google = i.source === "google";
               return (
                 <li key={i.id} data-testid="plan-item"
-                    className={`row ${i.done ? "done" : ""} ${mine.length ? "clash" : ""} ${newIds.has(i.id) ? "fresh" : ""}`}
+                    className={`row ${i.done ? "done" : ""} ${mine.length ? "clash" : ""} ${newIds.has(i.id) ? "fresh" : ""} ${google ? "gcal" : ""}`}
                     style={{ "--i": n } as CSSProperties}>
+                  {google ? <span className="gcal-mark" aria-hidden title="Google Calendar" /> : (
                   <button className="check" role="checkbox" aria-checked={i.done}
                           aria-label={`Done: ${i.title}`} onClick={() => toggle(i)}>
                     <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                  </button>
+                  </button>)}
                   <div className="row-main">
                     <span className="row-title" data-testid="plan-title">{i.title}</span>
                     <span className="row-meta">
                       {hours(i) && <span className="time" data-testid="plan-time">{hours(i)}</span>}
                       {i.kind !== "event" && <span className="kind">{i.kind}</span>}
-                      {i.source !== "you" && <span>from {i.source === "clicker" ? "Clicker" : "Ezra"}</span>}
+                      {i.source !== "you" && <span>{google ? "Google Calendar" : `from ${i.source === "clicker" ? "Clicker" : "Ezra"}`}</span>}
                       {i.note_id && noteTitles.has(i.note_id) && (
                         <a className="note-link" href={`#/notes/${i.note_id}`}>Note: {noteTitles.get(i.note_id)}</a>
                       )}
                       {mine.length > 0 && <span className="warn-text">⚠ clash</span>}
                     </span>
                   </div>
+                  {google ? <span /> : (
                   <button className="icon-btn" aria-label={`Delete ${i.title}`} title="Delete" onClick={() => remove(i)}>
                     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
-                  </button>
+                  </button>)}
                 </li>
               );
             })}
@@ -267,7 +273,7 @@ function Week({ items, today, clashIds }: { items: PlanItem[]; today: string; cl
             </p>
             <ul>
               {mine.map((i) => (
-                <li key={i.id} className={`week-item ${i.done ? "done" : ""} ${clashIds.has(i.id) ? "clash" : ""}`}>
+                <li key={i.id} className={`week-item ${i.done ? "done" : ""} ${clashIds.has(i.id) ? "clash" : ""} ${i.source === "google" ? "gcal" : ""}`}>
                   {hours(i) && <span className="time">{hours(i).split("–")[0]}</span>}
                   <span className="week-title">{i.title}</span>
                 </li>

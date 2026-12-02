@@ -17,6 +17,7 @@ from pathlib import Path
 import uvicorn
 
 from ezra.api import create_app
+from ezra.planner.calendar import Calendar
 from ezra.store import Store
 
 
@@ -32,7 +33,9 @@ def main() -> None:
     db = Path(a.db) if a.db else Path(tempfile.mkdtemp(prefix="ezra-e2e-")) / "ezra.db"
     if db.resolve().parent.name == ".ezra":
         raise SystemExit("Refusing to use a real Ezra database.")
-    app = create_app(open_store=lambda: Store(db), open_gateway=_no_gateway)
+    # Never the real Google Calendar.
+    app = create_app(open_store=lambda: Store(db), open_gateway=_no_gateway,
+                     calendar=Calendar(lambda: False, lambda lo, hi: []))
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
 
 

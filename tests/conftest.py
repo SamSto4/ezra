@@ -48,3 +48,11 @@ def _projects_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(projects, "PROJECTS_DIR", root)
     monkeypatch.setattr(core, "PROJECTS_DIR", root)
     return root
+
+
+@pytest.fixture(autouse=True)
+def _no_google_calendar(monkeypatch):
+    """Tests never read the real Google Calendar, even on a Mac that's signed in."""
+    from ezra.planner import calendar
+    monkeypatch.setattr(calendar, "google_calendar",
+                        lambda: calendar.Calendar(lambda: False, lambda lo, hi: []))

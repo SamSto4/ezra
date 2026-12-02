@@ -46,6 +46,7 @@ from ezra.gateway import (
 from ezra.intake import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES, Image, IntakeError
 from ezra.learner import note_summary
 from ezra.learner.retrieval import plain_line
+from ezra.planner import calendar as plan_calendar
 from ezra.planner import notes as plan_notes
 from ezra.roster import agent_board, agent_stats, system_view
 from ezra.store import Store
@@ -232,11 +233,13 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
                open_gateway: Callable[[Store], Gateway] = core.open_gateway,
                run_kwargs: dict[str, Any] | None = None,
                poll_seconds: float = 0.5,
-               read_links: Callable[..., Any] = references.read_links) -> FastAPI:
+               read_links: Callable[..., Any] = references.read_links,
+               calendar: plan_calendar.Calendar | None = None) -> FastAPI:
     """`open_store`/`open_gateway` and `run_kwargs` (checkpoint and worktree paths) are
     injectable so tests can use temporary files and scripted models. `read_links` reads the
     web pages linked in a request (tests pass a fake, so they never go online)."""
     app = FastAPI(title="Ezra", docs_url=None, redoc_url=None, openapi_url=None)
+    cal = calendar or plan_calendar.google_calendar()
     jobs: dict[str, Job] = {}
     jobs_lock = threading.Lock()
     extra = run_kwargs or {}
@@ -594,9 +597,17 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
         clashes among them."""
         if not 1 <= days <= 366:
             raise HTTPException(400, "days must be between 1 and 366.")
-        items = with_store(lambda s: planner.upcoming(s, days, today=start))
+        first = start or planner.local_today()
+        items = with_store(lambda s: planner.upcoming(s, days, today=first))
+        google = cal.view(first, first + dt.timedelta(days=days - 1))
+        items = sorted(items + google.items, key=planner.plan_order)
         return {"items": [_dump(x) for x in items],
-                "clashes": [c.as_json() for c in planner.find_clashes(items)]}
+                "clashes": [c.as_json() for c in planner.find_clashes(items)],
+                "calendar": google.as_json()}
+
+    def _calendar_days(day: dt.date | None) -> list[PlanItem]:
+        """Google Calendar events on one day, for a clash check (none if not signed in)."""
+        return cal.view(day, day).items if day else []
 
     # Registered before /api/plan/{item_id}.
     @app.get("/api/plan/from-notes")
@@ -606,10 +617,16 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
 
     @app.get("/api/plan/clashes")
     def plan_clashes(days: int | None = None) -> list[dict[str, Any]]:
-        return [c.as_json() for c in with_store(lambda s: planner.upcoming_clashes(s, days))]
+        today = planner.local_today()
+        # Google is read for the next 30 days at most (or `days`, if fewer).
+        google = cal.view(today, today + dt.timedelta(days=min(days or 30, 30) - 1)).items
+        return [c.as_json() for c in with_store(
+            lambda s: planner.upcoming_clashes(s, days, today=today, extra=google))]
 
     @app.post("/api/plan", status_code=201)
     def plan_add(body: PlanBody) -> dict[str, Any]:
+        if body.source is PlanSource.GOOGLE:
+            raise HTTPException(400, "Google Calendar events are read from Google, not added here.")
         try:
             if body.text is not None:
                 fields = body.model_dump(exclude={"text", "source"}, exclude_defaults=True)
@@ -622,6 +639,9 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
                 item, clashes = with_store(lambda s: planner.add(s, item))
         except (planner.PlanParseError, ValueError) as e:
             raise HTTPException(400, str(e)) from e
+        google = _calendar_days(item.date)
+        if google:
+            clashes = with_store(lambda s: planner.clashes_for(s, item, extra=google))
         return {"item": _dump(item), "clashes": [c.as_json() for c in clashes]}
 
     @app.patch("/api/plan/{item_id}")
@@ -629,7 +649,7 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
         changes = body.model_dump(exclude_unset=True)
         def go(s: Store) -> tuple[PlanItem, list[planner.Clash]]:
             item = s.update_plan_item(item_id, **changes)
-            return item, planner.clashes_for(s, item)
+            return item, planner.clashes_for(s, item, extra=_calendar_days(item.date))
         try:
             item, clashes = with_store(go)
         except KeyError as e:

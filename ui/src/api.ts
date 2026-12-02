@@ -190,7 +190,7 @@ export interface PlanItem {
   start: string | null;  // "16:00:00", local
   end: string | null;
   done: boolean;
-  source: "you" | "ezra" | "clicker";
+  source: "you" | "ezra" | "clicker" | "google"; // google: read from Google Calendar, read-only
   note: string;
   note_id?: string | null; // the Studio note it came from
   created_at: string;
@@ -205,6 +205,8 @@ export interface PlanClash {
   end: string;
   assumed_end: string[];  // ids of items whose end was assumed (no end time given)
 }
+
+export interface CalendarStatus { connected: boolean; error: string; count: number }
 
 export interface PlanSaved { item: PlanItem; clashes: PlanClash[] }
 
@@ -353,7 +355,7 @@ export const api = {
   review: (id: string) => post<Job>(`/api/tasks/${id}/review`),
   abandon: (id: string) => post<unknown>(`/api/tasks/${id}/abandon`),
   plan: (start: string, days: number) =>
-    call<{ items: PlanItem[]; clashes: PlanClash[] }>(`/api/plan?start=${start}&days=${days}`),
+    call<{ items: PlanItem[]; clashes: PlanClash[]; calendar?: CalendarStatus }>(`/api/plan?start=${start}&days=${days}`),
   planClashes: () => call<PlanClash[]>("/api/plan/clashes"),
   notes: () => call<Note[]>("/api/notes"),
   noteAdd: (text: string, title = "") => post<Note>("/api/notes", { text, title }),

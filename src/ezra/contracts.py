@@ -465,6 +465,7 @@ class PlanSource(StrEnum):
     YOU = "you"
     EZRA = "ezra"
     CLICKER = "clicker"
+    GOOGLE = "google"  # shown from Google Calendar, never stored
 
 
 class PlanItem(_Model):

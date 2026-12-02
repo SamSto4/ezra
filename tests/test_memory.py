@@ -249,8 +249,11 @@ def test_handle_logs_your_message_and_sends_memory_to_intake(store, wired):
     Memory(store).add("Prefers short answers.", Category.PREFERENCE, pinned=True)
     client = ScriptedClient({SYSTEM_PROMPT: [decision("direct")]})
     core.handle(store, core.open_gateway(store, client), "what's 2+2", project=wired["repo"])
-    sent = client.messages.calls[0]["messages"][0]["content"]
-    assert "Prefers short answers." in sent and sent.index("short answers") < sent.index("2+2")
+    call = client.messages.calls[0]
+    # One memory: Learner's facts reach intake once, in the cached system block (with ids),
+    # not a second time in the message.
+    assert "Prefers short answers." in call["system"][1]["text"]
+    assert "Prefers short answers." not in call["messages"][0]["content"]
     assert Memory(store).pending()[0].text == "what's 2+2"
 
 

@@ -179,10 +179,11 @@ def handle(store: Store, gateway: Gateway, request: str, project: Path | None = 
     memory = open_memory(store)
     if observe:  # a scheduled request isn't a new message from you each time it runs
         memory.observe(request, kind="message", channel=channel)
-    context, _ = memory.context_for(request)
+    # What Ezra knows about you reaches intake once, as ask()'s cached facts block (all
+    # usable Learner facts, with ids so "forget" works), not a second time here.
 
     def _ask(text: str, images: list[Image] | None = None) -> IntakeResult:
-        kw: dict[str, Any] = {"memory_context": context} if context else {}
+        kw: dict[str, Any] = {}
         if project is not None:
             kw["project"] = project
         if images:

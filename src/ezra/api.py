@@ -306,7 +306,7 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
     # -- memory: facts about the user (the Memory page) --------------------------------
 
     def _memory_view(store: Store) -> dict[str, Any]:
-        facts = store.list_memories(include_forgotten=True)
+        facts = ezra_memory.list_facts(store, include_forgotten=True)
         block = ezra_memory.facts_block(store)
         return {"facts": facts,
                 "in_context": block.ids if block else [],
@@ -320,7 +320,7 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
 
     @app.get("/api/memory/{memory_id}/history")
     def memory_history(memory_id: str) -> list[dict[str, Any]]:
-        return with_store(lambda s: s.memory_history(memory_id))
+        return with_store(lambda s: ezra_memory.history(s, memory_id))
 
     @app.post("/api/memory")
     def memory_add(body: MemoryBody) -> dict[str, Any]:

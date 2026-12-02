@@ -136,7 +136,7 @@ def _cmd_facts(args: argparse.Namespace) -> int:
                 return EXIT_ERROR
             print(f"Forgot {args.memory_id}. It stays in the history.")
         else:
-            rows = store.list_memories()
+            rows = memory.list_facts(store)
             if not rows:
                 print('Ezra remembers nothing yet. Try: ezra ask "remember that ..."')
             for r in rows:

@@ -212,8 +212,8 @@ def test_remember_dedupes_and_edit_forget_keep_history(store):  # noqa: F811
     assert memory.remember(store, "prefers short answers.")["memory_id"] == a["memory_id"]
     memory.edit(store, a["memory_id"], "Prefers very short answers.")
     assert memory.forget(store, a["memory_id"]) and not memory.forget(store, a["memory_id"])
-    assert store.list_memories() == []
-    hist = store.memory_history(a["memory_id"])
+    assert memory.list_facts(store) == []
+    hist = memory.history(store, a["memory_id"])
     assert [h["action"] for h in hist] == ["saved", "edited", "forgotten"]
     assert [h["version"] for h in hist] == [1, 2, 3]
     with pytest.raises(memory.MemoryError_):
@@ -240,7 +240,7 @@ def test_memory_route_saves_and_forgets(store, git_repo):  # noqa: F811
     result = run_intake(gw, "remember I like short answers, and forget where I live",
                         project=git_repo, limits=load_limits(), facts=facts)
     assert result.route is Route.MEMORY and result.forgotten == [old["memory_id"]]
-    assert [r["text"] for r in store.list_memories()] == ["Prefers short answers."]
+    assert [r["text"] for r in memory.list_facts(store)] == ["Prefers short answers."]
     system = fake.messages.stream_calls[0]["system"]
     assert len(system) == 2 and old["memory_id"] in system[1]["text"]
     inv = store.invocations_for_task(result.request_id)[0]
@@ -256,14 +256,14 @@ def test_memory_route_rules_get_one_repair(store, git_repo):  # noqa: F811
     assert len(fake.messages.stream_calls) == 2
     repair = fake.messages.stream_calls[1]["messages"][-1]["content"]
     assert "unknown memory ids" in repair
-    assert [r["text"] for r in store.list_memories()] == ["Uses a Mac."]
+    assert [r["text"] for r in memory.list_facts(store)] == ["Uses a Mac."]
     assert result.remembered[0]["source"] == "ezra"
 
 
 def test_remember_fields_only_on_memory_route(store, git_repo):  # noqa: F811
     gw, fake = gateway(store, [decision("direct", remember=["sneaky"]), decision("direct")])
     run_intake(gw, "what's 2+2", project=git_repo, limits=load_limits())
-    assert store.list_memories() == [] and len(fake.messages.stream_calls) == 2
+    assert memory.list_facts(store) == [] and len(fake.messages.stream_calls) == 2
 
 
 def test_core_ask_reads_links_and_passes_facts(store, git_repo):  # noqa: F811
@@ -367,3 +367,14 @@ def test_api_map(client):  # noqa: F811
     ids = {x["id"] for x in m["nodes"]}
     assert {"intake", "planner", "builder", "tester", "guardian", "learner",
             "web", "images", "memory", "files", "sandbox"} == ids
+
+
+def test_old_facts_move_into_learner_once(store):  # noqa: F811
+    # A fact saved before the merge, in the 29 Nov table.
+    store.add_memory("mem_old1", "Lives near the sea.", "ui")
+    rows = memory.list_facts(store)
+    assert [r["text"] for r in rows] == ["Lives near the sea."]
+    assert rows[0]["source"] == "ui" and rows[0]["memory_id"] != "mem_old1"
+    assert store.list_memories() == []  # the old row is marked moved, its history stays
+    assert store.memory_history("mem_old1")[-1]["source"] == "moved to Learner"
+    assert len(memory.list_facts(store)) == 1  # running again doesn't copy it twice

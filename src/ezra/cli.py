@@ -35,13 +35,17 @@ def _criterion_line(c: AcceptanceCriterion) -> str:
 
 
 def _cmd_ask(args: argparse.Namespace) -> int:
+    from ezra.artifact_creator.google_auth import GoogleAuthError
+    from ezra.artifact_creator.hub import HubError
     store = core.open_store()
     try:
-        images = [_load_image(p) for p in (args.image or [])]
-        result = core.ask(core.open_gateway(store), " ".join(args.request), images=images)
-    except (OSError, ValueError) as e:
-        print(f"Couldn't attach that image: {e}", file=sys.stderr)
-        return EXIT_ERROR
+        try:
+            images = [_load_image(p) for p in (args.image or [])]
+        except (OSError, ValueError) as e:
+            print(f"Couldn't attach that image: {e}", file=sys.stderr)
+            return EXIT_ERROR
+        handled = core.handle(store, core.open_gateway(store), " ".join(args.request),
+                              images=images)
     except MissingCredentials as e:
         print(str(e), file=sys.stderr)
         return EXIT_ERROR
@@ -59,12 +63,17 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     except IntakeError as e:
         print(f"Intake failed: {e}", file=sys.stderr)
         return EXIT_ERROR
+    except (core.RunError, HubError, GoogleAuthError) as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
     except anthropic.AnthropicError as e:
         print(f"Couldn't reach Claude: {e}", file=sys.stderr)
         return EXIT_ERROR
     finally:
         store.close()
 
+    result = handled.intake
+    code = EXIT_OK
     if result.route in (Route.DIRECT, Route.MEMORY):
         print(result.answer)
         for row in result.remembered:
@@ -73,7 +82,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
             print(f"  forgot {mid}")
     elif result.route is Route.UNSUPPORTED:
         print(f"Ezra can't do this yet: {result.unsupported_reason}")
-    else:
+    elif result.route is Route.CODE:
         env = result.envelope
         print(f"Created task {env.task_id} for Code Joe: {result.task_title}")
         print(f"Goal: {env.description}")
@@ -83,8 +92,18 @@ def _cmd_ask(args: argparse.Namespace) -> int:
         for rule in env.constraints:
             print(f"  constraint: {rule}")
         print(f"Run it with: ezra run {env.task_id}    See it: ezra task {env.task_id}")
+    else:
+        for i, s in enumerate(handled.steps, 1):
+            label = f"Step {i} ({s.route})" if result.route is Route.CHAIN else "Artifact Creator"
+            print(f"{label}: {s.status}" + (f" · task {s.task_id}" if s.task_id else ""))
+            print(f"  {s.summary}")
+        if handled.stopped_reason:
+            print(f"Stopped: {handled.stopped_reason}")
+        statuses = {s.status for s in handled.steps}
+        code = (EXIT_HOLD if "held" in statuses else
+                EXIT_OK if statuses == {"done"} and not handled.stopped_reason else EXIT_ERROR)
     print(f"[{result.route}] " + _footer(result.invocations), file=sys.stderr)
-    return EXIT_OK
+    return code
 
 
 IMAGE_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -102,7 +121,7 @@ def _load_image(path: str) -> Image:
     return Image(media_type=media_type, data=data)
 
 
-def _cmd_memory(args: argparse.Namespace) -> int:
+def _cmd_facts(args: argparse.Namespace) -> int:
     store = core.open_store()
     try:
         if args.action == "add":
@@ -279,12 +298,90 @@ def _cmd_abandon(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _print_artifact(out) -> int:
+    print(out.summary or "(no summary)")
+    for r in out.receipts:
+        print(f"  changed: {r['server']}.{r['tool']}")
+    for b in out.blocked:
+        print(f"  blocked by Guardian: {b}")
+    for a in out.pending:
+        print(f"  waiting for you: {a.summary}\n    yes: ezra approve {a.approval_id}"
+              f"   no: ezra reject {a.approval_id}")
+    if out.review:
+        print(f"Guardian: {out.review.verdict} (rule {out.review.matched_rule}) · "
+              f"task {out.task_id} is {out.status}", file=sys.stderr)
+    if out.invocations:
+        print(_footer(out.invocations), file=sys.stderr)
+    return EXIT_HOLD if out.pending else (EXIT_OK if str(out.status) == "done" else EXIT_ERROR)
+
+
+def _cmd_act(args: argparse.Namespace) -> int:
+    from ezra.artifact_creator.google_auth import GoogleAuthError
+    from ezra.artifact_creator.hub import HubError
+    store = core.open_store()
+    try:
+        return _print_artifact(core.act(store, core.open_gateway(store), " ".join(args.request)))
+    except (core.RunError, MissingCredentials, HubError, GoogleAuthError) as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        store.close()
+
+
+def _answer(args: argparse.Namespace, approved: bool) -> int | None:
+    """Action approvals (Artifact Creator) are answered here; others return None."""
+    from ezra.artifact_creator.agent import APPROVAL_KIND
+    store = core.open_store()
+    try:
+        rec = store.get_approval(args.approval_id)
+        if rec is None or rec.kind != APPROVAL_KIND:
+            return None
+        try:
+            return _print_artifact(core.answer_action_approval(store, rec, approved))
+        except (core.RunError, ValueError) as e:
+            print(str(e), file=sys.stderr)
+            return EXIT_ERROR
+    finally:
+        store.close()
+
+
+def _cmd_google(args: argparse.Namespace) -> int:
+    from ezra.artifact_creator.google_auth import GoogleAuth, GoogleAuthError, scopes_for
+    from ezra.artifact_creator.policy import load_mcp_config
+    auth = GoogleAuth()
+    try:
+        if args.action == "connect":
+            if args.client_file:
+                auth.save_client(args.client_file)
+            servers = [n for n, s in load_mcp_config().servers.items()
+                       if n == "google" or (s.auth == "google" and s.enabled)]
+            print("Opening your browser to sign in to Google…", file=sys.stderr)
+            auth.connect(scopes_for(servers))
+            print("Connected. Turn Google on in config/mcp.yaml (servers: google: "
+                  "enabled: true).")
+        elif args.action == "disconnect":
+            auth.disconnect()
+            print("Disconnected (the saved Google token was deleted).")
+        else:
+            print("Connected to Google." if auth.connected() else "Not connected to Google.")
+    except GoogleAuthError as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    return EXIT_OK
+
+
 def _cmd_approve(args: argparse.Namespace) -> int:
+    handled = _answer(args, True)
+    if handled is not None:
+        return handled
     return _run_guarded(lambda store, gw: core.answer_hold(
         store, gw, args.approval_id, True, extend_usd=args.extend, on_step=_step))
 
 
 def _cmd_reject(args: argparse.Namespace) -> int:
+    handled = _answer(args, False)
+    if handled is not None:
+        return handled
     return _run_guarded(lambda store, gw: core.answer_hold(
         store, gw, args.approval_id, False, on_step=_step))
 
@@ -661,6 +758,236 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_access(args: argparse.Namespace) -> int:
+    from ezra.artifact_creator.access import AccessError, Mode
+    access = core.open_files().access
+    try:
+        if args.action == "add":
+            g = access.add(args.path, Mode.READ if args.read_only else Mode.WRITE)
+            print(f"Allowed {g.path} ({g.mode}, {'folder' if g.is_dir else 'file'})")
+        elif args.action == "remove":
+            removed = access.remove(args.path)
+            print("Removed." if removed else "That path wasn't on the list.")
+        else:
+            grants = access.grants()
+            if not grants:
+                print("Nothing allowed yet. Add a folder with: ezra access add <path>")
+            for g in grants:
+                print(f"{g.mode:5}  {'folder' if g.is_dir else 'file  '}  {g.path}")
+    except AccessError as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+def _cmd_files(args: argparse.Namespace) -> int:
+    from ezra.artifact_creator.files import FileOpError
+    files = core.open_files()
+    if args.action == "undo":
+        try:
+            r = files.undo(args.backup_id)
+        except FileOpError as e:
+            print(str(e), file=sys.stderr)
+            return EXIT_ERROR
+        print(f"Restored {r.path} (the current version was backed up as {r.backup_id})")
+        return EXIT_OK
+    backups = files.backups()[: args.limit]
+    if not backups:
+        print("No backups yet.")
+    for b in backups:
+        print(f"{b['backup_id']}  {b['at']}  {b['path']}")
+    return EXIT_OK
+
+
+def _cmd_memory(args: argparse.Namespace) -> int:
+    from ezra.learner.memory import Category, MemoryError
+    store = core.open_store()
+    try:
+        mem = core.open_memory(store)
+        a = args.action
+        if a == "add":
+            f = mem.add(" ".join(args.text), Category(args.category), pinned=args.pin)
+            print(f"Remembered ({f.fact_id}): {f.text}")
+        elif a == "edit":
+            f = mem.update(args.fact_id, " ".join(args.text), reason="you edited it")
+            print(f"Updated ({f.fact_id}, v{f.version}): {f.text}")
+        elif a == "forget":
+            mem.retire(args.fact_id, "you asked Ezra to forget it")
+            print("Forgotten. (Kept in the history: ezra memory history " + args.fact_id + ")")
+        elif a == "pin":
+            f = mem.update(args.fact_id, reason="you pinned it", pinned=not args.unpin)
+            print(("Unpinned: " if args.unpin else "Pinned: ") + f.text)
+        elif a == "history":
+            for h in mem.history(args.fact_id):
+                print(f"v{h['version']} {h['action']:9} {h['created_at'][:16]}  {h['text']}"
+                      f"  ({h['reason']})")
+        elif a == "learn":
+            gw = core.open_gateway(store)
+            from ezra.learner.profile import learn_pending
+            out = learn_pending(mem, gw.call, force=True)
+            if out.skipped:
+                print(out.skipped)
+            print(f"Looked at {out.observed} new item(s): {len(out.applied)} change(s) applied, "
+                  f"{len(out.rejected)} rejected by Guardian, {len(out.dropped)} dropped.")
+            for r in out.rejected:
+                print(f"  Guardian said no: {r}")
+            if out.invocations:
+                print(_footer(out.invocations), file=sys.stderr)
+        elif a == "import":
+            from pathlib import Path
+
+            from ezra.learner.profile import import_clicker_profile, import_notes
+            n_facts = n_notes = 0
+            if args.clicker_profile:
+                n_facts = len(import_clicker_profile(mem, Path(args.clicker_profile)
+                                                     .expanduser().read_text()))
+            for folder in args.notes or []:
+                files = sorted(Path(folder).expanduser().rglob("*.md")) + \
+                    sorted(Path(folder).expanduser().rglob("*.txt"))
+                n_notes += import_notes(mem, [(str(f), f.read_text(errors="ignore"))
+                                              for f in files])
+            print(f"Imported {n_facts} fact(s) and {n_notes} note(s). Learner reads the notes "
+                  "in its next batches (or now: ezra memory learn).")
+        else:
+            facts = mem.facts()
+            if not facts:
+                print("Ezra doesn't remember anything about you yet.")
+            for f in facts:
+                print(f"{f.fact_id}  {f.category:10} {f.origin:8} {'📌 ' if f.pinned else ''}"
+                      f"{f.text}")
+            print(f"Readable copy: {mem.render()}  ·  {mem.pending_count()} new item(s) "
+                  "waiting to be learned", file=sys.stderr)
+    except MemoryError as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    except MissingCredentials as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        store.close()
+    return EXIT_OK
+
+
+def _cmd_usage(args: argparse.Namespace) -> int:
+    store = core.open_store()
+    try:
+        rep = core.usage(store, args.days)
+    finally:
+        store.close()
+    if not rep.by_family:
+        print(f"No model calls in the last {args.days} day(s).")
+        return EXIT_OK
+    print(f"Ezra's model usage, last {args.days} day(s) (Ezra's own calls only):")
+    for r in rep.by_family:
+        print(f"  {r.name:8} {rep.share(r):5.0%} of tokens · {r.total_tokens:>10,} tokens · "
+              f"{r.calls:>4} calls · ${r.cost_usd:.4f}")
+    print("Top operations:")
+    for r in rep.by_operation[:5]:
+        print(f"  {r.name:24} {r.total_tokens:>10,} tokens · ${r.cost_usd:.4f}")
+    t = rep.total
+    print(f"Total: {t.total_tokens:,} tokens · ${t.cost_usd:.4f}")
+    return EXIT_OK
+
+
+def _cmd_summary(args: argparse.Namespace) -> int:
+    from datetime import date
+    store = core.open_store()
+    try:
+        day = date.fromisoformat(args.date) if args.date else None
+        out = core.summarize_day(store, core.open_gateway(store), day)
+    except (MissingCredentials, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        store.close()
+    print(out.text)
+    print(("Checked by Guardian" if out.checked else "Plain facts (not a written summary)")
+          + f" · saved to {out.path}", file=sys.stderr)
+    return EXIT_OK
+
+
+def _cmd_schedule(args: argparse.Namespace) -> int:
+    from ezra.autonomy.schedules import ScheduleError, Scheduler
+    store = core.open_store()
+    try:
+        sch = Scheduler(store)
+        a = args.action
+        if a == "add":
+            s = sch.add(args.when, " ".join(args.job))
+            print(f"Scheduled {s.schedule_id}: {s.job!r} {s.spec} (next: {s.next_run[:16]})")
+            print("Make sure the scheduler runs: ezra schedule install", file=sys.stderr)
+        elif a == "remove":
+            sch.remove(args.schedule_id)
+            print("Removed.")
+        elif a in ("pause", "resume"):
+            s = sch.set_enabled(args.schedule_id, a == "resume")
+            print(f"{s.schedule_id} is {'on' if s.enabled else 'paused'}.")
+        elif a == "runs":
+            for r in sch.runs(args.schedule_id):
+                print(f"{r['started_at'][:16]}  {'ok  ' if r['ok'] else 'FAIL'}  {r['result']}")
+        elif a == "tick":
+            gw = None
+            def run(job: str) -> str:
+                nonlocal gw
+                gw = gw or core.open_gateway(store)
+                return core.run_scheduled_job(store, gw, job)
+            for s, ok, result in sch.tick(run):
+                print(f"{s.schedule_id} {'ok' if ok else 'FAILED'}: {result[:300]}")
+                if not s.enabled:
+                    print(f"{s.schedule_id} paused after repeated failures. "
+                          f"Resume with: ezra schedule resume {s.schedule_id}")
+        elif a == "install":
+            import shutil
+            from pathlib import Path
+
+            from ezra.autonomy.schedules import LAUNCHD_LABEL, launchd_plist
+            from ezra.config import DATA_DIR, PROJECT_ROOT
+            ezra_bin = shutil.which("ezra") or str(PROJECT_ROOT / ".venv" / "bin" / "ezra")
+            plist = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            plist.write_text(launchd_plist(ezra_bin, str(PROJECT_ROOT), str(DATA_DIR)))
+            print(f"Wrote {plist}. Turn it on with:\n  launchctl bootstrap gui/$(id -u) {plist}"
+                  f"\nTurn it off with:\n  launchctl bootout gui/$(id -u) {plist}")
+        else:
+            items = sch.all()
+            if not items:
+                print('No schedules. Add one: ezra schedule add "daily 08:00" summary')
+            for s in items:
+                state = "on    " if s.enabled else "paused"
+                print(f"{s.schedule_id}  {state}  {s.spec:18}  next {s.next_run[:16]}  {s.job}")
+    except ScheduleError as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        store.close()
+    return EXIT_OK
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:  # pragma: no cover - long-running server
+    from ezra.autonomy.api import build_routes, load_or_create_token, make_server
+    token = load_or_create_token()
+    server = make_server(args.port, token, build_routes(core.open_store, core.open_gateway))
+    print(f"Ezra's API is on http://127.0.0.1:{args.port} (token in .ezra/api_token). "
+          "Ctrl-C stops it.", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return EXIT_OK
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:  # pragma: no cover - long-running server
+    if args.server == "google":
+        from ezra.artifact_creator.google_server import serve_stdio
+    else:
+        from ezra.artifact_creator.files_server import serve_stdio
+    serve_stdio()
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ezra", description="Ezra, your AI agent.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -669,17 +996,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument("--image", action="append", metavar="PATH",
                        help="Attach an image (PNG, JPEG, WebP or GIF); repeat for more")
     p_ask.set_defaults(func=_cmd_ask)
-    p_mem = sub.add_parser("memory", help="What Ezra remembers about you")
-    p_mem.set_defaults(func=_cmd_memory, action="list")
-    mem_sub = p_mem.add_subparsers(dest="action")
-    mem_sub.add_parser("list", help="List remembered facts (default)")
-    p_madd = mem_sub.add_parser("add", help="Remember a fact")
-    p_madd.add_argument("text", nargs="+")
-    p_medit = mem_sub.add_parser("edit", help="Change a fact")
-    p_medit.add_argument("memory_id")
-    p_medit.add_argument("text", nargs="+")
-    p_mforget = mem_sub.add_parser("forget", help="Forget a fact (kept in history)")
-    p_mforget.add_argument("memory_id")
+    p_fct = sub.add_parser("facts", help="Facts you asked Ezra to remember (\"remember ...\")")
+    p_fct.set_defaults(func=_cmd_facts, action="list")
+    fct_sub = p_fct.add_subparsers(dest="action")
+    fct_sub.add_parser("list", help="List remembered facts (default)")
+    p_fadd = fct_sub.add_parser("add", help="Remember a fact")
+    p_fadd.add_argument("text", nargs="+")
+    p_fedit = fct_sub.add_parser("edit", help="Change a fact")
+    p_fedit.add_argument("memory_id")
+    p_fedit.add_argument("text", nargs="+")
+    p_fforget = fct_sub.add_parser("forget", help="Forget a fact (kept in history)")
+    p_fforget.add_argument("memory_id")
     p_task = sub.add_parser("task", help="Show a saved task")
     p_task.add_argument("task_id")
     p_task.set_defaults(func=_cmd_task)
@@ -781,6 +1108,94 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdone.add_argument("item_id")
     p_prm = plan_sub.add_parser("rm", help="Delete an item")
     p_prm.add_argument("item_id")
+
+
+    p_acc = sub.add_parser("access", help="Choose which files and folders Ezra may use")
+    acc_sub = p_acc.add_subparsers(dest="action")
+    acc_sub.add_parser("list", help="Show the access list (default)")
+    p_add = acc_sub.add_parser("add", help="Allow a file or folder")
+    p_add.add_argument("path")
+    p_add.add_argument("--read-only", action="store_true", help="Ezra may read but not change it")
+    p_rm = acc_sub.add_parser("remove", help="Take a file or folder off the list")
+    p_rm.add_argument("path")
+    p_acc.set_defaults(func=_cmd_access, action="list")
+
+    p_fl = sub.add_parser("files", help="Backups of files Ezra changed, and undo")
+    fl_sub = p_fl.add_subparsers(dest="action")
+    p_bk = fl_sub.add_parser("backups", help="Recent backups (default)")
+    p_bk.add_argument("--limit", type=int, default=20)
+    p_un = fl_sub.add_parser("undo", help="Put a file back as it was before a change")
+    p_un.add_argument("backup_id")
+    p_fl.set_defaults(func=_cmd_files, action="backups", limit=20)
+
+    p_act = sub.add_parser("act", help="Have Artifact Creator work on your files, Docs, "
+                                       "Sheets or Calendar")
+    p_act.add_argument("request", nargs="+")
+    p_act.set_defaults(func=_cmd_act)
+
+    p_g = sub.add_parser("google", help="Connect Ezra to your Google account")
+    g_sub = p_g.add_subparsers(dest="action")
+    g_sub.add_parser("status", help="Are you connected? (default)")
+    p_gc = g_sub.add_parser("connect", help="Sign in to Google in your browser")
+    p_gc.add_argument("--client-file", help="The OAuth client JSON you downloaded from Google")
+    g_sub.add_parser("disconnect", help="Forget the saved Google sign-in")
+    p_g.set_defaults(func=_cmd_google, action="status")
+
+    p_mem = sub.add_parser("memory", help="What Ezra remembers about you (Learner)")
+    mem_sub = p_mem.add_subparsers(dest="action")
+    mem_sub.add_parser("list", help="Everything Ezra remembers (default)")
+    p_ma = mem_sub.add_parser("add", help="Tell Ezra something to remember")
+    p_ma.add_argument("text", nargs="+")
+    p_ma.add_argument("--category", default="fact",
+                      choices=["preference", "project", "tool", "routine", "person", "goal",
+                               "fact"])
+    p_ma.add_argument("--pin", action="store_true", help="Always include it in context")
+    p_me = mem_sub.add_parser("edit", help="Change a memory")
+    p_me.add_argument("fact_id")
+    p_me.add_argument("text", nargs="+")
+    p_mf = mem_sub.add_parser("forget", help="Forget a memory (history is kept)")
+    p_mf.add_argument("fact_id")
+    p_mp = mem_sub.add_parser("pin", help="Always include a memory in context")
+    p_mp.add_argument("fact_id")
+    p_mp.add_argument("--unpin", action="store_true")
+    p_mh = mem_sub.add_parser("history", help="Every version of a memory")
+    p_mh.add_argument("fact_id")
+    mem_sub.add_parser("learn", help="Learn from new messages and reads now")
+    p_mi = mem_sub.add_parser("import", help="One-time import (e.g. from Clicker)")
+    p_mi.add_argument("--clicker-profile", help="Clicker's profile.md (one fact per bullet)")
+    p_mi.add_argument("--notes", action="append", help="A folder of notes (.md/.txt)")
+    p_mem.set_defaults(func=_cmd_memory, action="list")
+
+    p_use = sub.add_parser("usage", help="Which models use the most tokens and money")
+    p_use.add_argument("--days", type=int, default=7)
+    p_use.set_defaults(func=_cmd_usage)
+
+    p_sum = sub.add_parser("summary", help="Today's summary (written by Learner, "
+                                           "checked by Guardian)")
+    p_sum.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p_sum.set_defaults(func=_cmd_summary)
+
+    p_sch = sub.add_parser("schedule", help="Workflows Ezra runs on its own, on a schedule")
+    sch_sub = p_sch.add_subparsers(dest="action")
+    sch_sub.add_parser("list", help="Your schedules (default)")
+    p_sa = sch_sub.add_parser("add", help='e.g. ezra schedule add "daily 08:00" summary')
+    p_sa.add_argument("when", help='"daily 08:00", "weekdays 18:30", "weekly mon 09:00", '
+                                   '"every 2 hours"')
+    p_sa.add_argument("job", nargs="+", help="summary, learn, or a request")
+    for name in ("remove", "pause", "resume", "runs"):
+        p = sch_sub.add_parser(name)
+        p.add_argument("schedule_id")
+    sch_sub.add_parser("tick", help="Run what's due now (launchd calls this)")
+    sch_sub.add_parser("install", help="Set up the launchd job that runs due schedules")
+    p_sch.set_defaults(func=_cmd_schedule, action="list")
+
+    p_srv = sub.add_parser("serve", help="Run Ezra's local API for Clicker (127.0.0.1)")
+    p_srv.add_argument("--port", type=int, default=8766)
+    p_srv.set_defaults(func=_cmd_serve)
+
+    p_mcp = sub.add_parser("mcp", help="Run one of Ezra's MCP servers (for MCP clients)")
+    p_mcp.add_argument("server", choices=["files", "google"])
+    p_mcp.set_defaults(func=_cmd_mcp)
     return parser
 
 

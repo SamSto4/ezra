@@ -10,14 +10,30 @@ import os
 import socket
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import anthropic
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from ezra import memory, references
+from ezra.artifact_creator.access import AccessList
+from ezra.artifact_creator.agent import (
+    APPROVAL_KIND,
+    ArtifactOutcome,
+    Verifier,
+    answer_action,
+    run_artifact_task,
+)
+from ezra.artifact_creator.files import FileService
+from ezra.artifact_creator.files_server import build_server as build_files_server
+from ezra.artifact_creator.google_auth import GoogleAuth, http_transport
+from ezra.artifact_creator.google_server import GoogleApi
+from ezra.artifact_creator.google_server import build_server as build_google_server
+from ezra.artifact_creator.hub import McpHub
+from ezra.artifact_creator.policy import McpConfig, load_mcp_config
 from ezra.benchmarks import BenchmarkScore, ReferenceExample, load_examples
 from ezra.benchmarks import score as score_benchmark
 from ezra.code_joe.graph import Context, build_graph
@@ -32,19 +48,26 @@ from ezra.config import (
 from ezra.contracts import (
     ApprovalRecord,
     ApprovalStatus,
+    Budget,
+    Department,
     GuardianReview,
     Lesson,
     LessonStatus,
+    LoopCounters,
     StandardDepartmentResult,
     TaskEnvelope,
     TaskStatus,
     new_id,
 )
-from ezra.gateway import Gateway
-from ezra.intake import Image, IntakeResult, run_intake
+from ezra.gateway import BudgetHold, Gateway, GatewayError
+from ezra.intake import Image, IntakeResult, Route, StepRoute, run_intake
 from ezra.learner.curator import retire
 from ezra.learner.loop import LearnOutcome, learn_from_task
+from ezra.learner.memory import Memory
+from ezra.learner.profile import ProfileOutcome, learn_pending
 from ezra.learner.retrieval import LessonProvider, lessons_for_query
+from ezra.learner.summary import SummaryOutcome, daily_summary
+from ezra.learner.usage import UsageReport, usage_report
 from ezra.pricing import load_pricing
 from ezra.references import PageRef
 from ezra.store import Store
@@ -53,6 +76,245 @@ from ezra.trace import Trace, build_trace
 DB_PATH = DATA_DIR / "ezra.db"
 CHECKPOINT_PATH = DATA_DIR / "checkpoints.db"
 WORKTREES_DIR = DATA_DIR / "worktrees"
+
+
+def open_files() -> FileService:
+    """Your allowed files (Artifact Creator). Reads .ezra/access.yaml fresh each time."""
+    return FileService(AccessList())
+
+
+def open_hub(files: FileService | None = None, config: McpConfig | None = None,
+             google: GoogleAuth | None = None) -> McpHub:
+    """Connections to every enabled MCP server in config/mcp.yaml (not yet opened)."""
+    config = config or load_mcp_config()
+    files = files or open_files()
+    targets: dict[str, Any] = {}
+    for name, server in config.enabled().items():
+        if server.kind == "builtin" and name == "files":
+            targets[name] = build_files_server(files)
+        elif server.kind == "builtin" and name == "google":
+            auth = google or GoogleAuth()
+            targets[name] = build_google_server(GoogleApi(auth.access_token))
+        elif server.auth == "google":
+            targets[name] = http_transport(server.url or "", google or GoogleAuth())
+    return McpHub(config, targets)
+
+
+def act(store: Store, gateway: Gateway, request: str, hub_factory: Any = None,
+        env: TaskEnvelope | None = None) -> ArtifactOutcome:
+    """Artifact Creator: do something with your files, Docs, Sheets or Calendar (Stage A)."""
+    if env is None:
+        limits = gateway.limits
+        env = TaskEnvelope(target_department=Department.ARTIFACT_CREATOR, description=request,
+                           counters=LoopCounters.from_limits(limits),
+                           budget=Budget(task_limit_usd=limits.task_budget_usd,
+                                         daily_limit_usd=limits.daily_budget_usd))
+        store.save_task(env)
+    store.log_event(env.task_id, "task_created", department=Department.ARTIFACT_CREATOR)
+    files = open_files()
+    memory = open_memory(store)
+    context, _ = memory.context_for(env.description)
+    hub = (hub_factory or open_hub)(files)
+
+    def on_read(server: str, tool: str, text: str) -> None:
+        memory.observe(text, kind="read", channel="artifact",
+                       source=f"{server}.{tool} in {env.task_id}")
+    with _lease(store, env.task_id), hub:
+        return run_artifact_task(store, gateway.call, hub, hub.config, env,
+                                 Verifier(hub.config, hub, files), memory_context=context,
+                                 on_read=on_read)
+
+
+# -- Ezra router v2 (Stage A4): one request in, the right department(s) out -------------
+
+
+@dataclass
+class StepOutcome:
+    route: str            # "code" | "act" | "direct" | "unsupported"
+    description: str
+    task_id: str | None
+    status: str           # task status, or "answered" / "unsupported"
+    summary: str
+
+
+@dataclass
+class HandleOutcome:
+    intake: IntakeResult
+    steps: list[StepOutcome] = field(default_factory=list)
+    stopped_reason: str = ""
+    learned: ProfileOutcome | None = None
+
+
+def _code_step(store: Store, gateway: Gateway, env: TaskEnvelope,
+               worktrees_dir: Path | None, checkpoint_path: Path | str) -> StepOutcome:
+    out = run_task(store, gateway, env.task_id, worktrees_dir=worktrees_dir,
+                   checkpoint_path=checkpoint_path)
+    summary = (out.result.summary if out.result else "") or out.outcome
+    return StepOutcome("code", env.description, env.task_id, str(out.status), summary[:2000])
+
+
+def _act_step(store: Store, gateway: Gateway, env: TaskEnvelope,
+              hub_factory: Any) -> StepOutcome:
+    out = act(store, gateway, env.description, hub_factory=hub_factory, env=env)
+    extra = "".join(f"\nWaiting for your yes: {a.summary} ({a.approval_id})"
+                    for a in out.pending)
+    return StepOutcome("act", env.description, env.task_id, str(out.status),
+                       (out.summary + extra)[:2000])
+
+
+def handle(store: Store, gateway: Gateway, request: str, project: Path | None = None,
+           hub_factory: Any = None, worktrees_dir: Path | None = None,
+           checkpoint_path: Path | str = CHECKPOINT_PATH, channel: str = "cli",
+           learn: bool = True, observe: bool = True,
+           images: list[Image] | None = None) -> HandleOutcome:
+    """Ezra as orchestrator: route the request, then run what it needs.
+
+    - direct / unsupported: answered by intake (no department, no Guardian: D-007 Tier 0)
+    - act: Artifact Creator runs now (every change is pre-checked by Guardian)
+    - code: the task is created; `ezra run` starts it (as before)
+    - chain: steps run in order; each later step gets the earlier results. A step that ends
+      anything but done (held, escalated, failed) stops the chain, so nothing builds on work
+      Guardian didn't pass.
+    """
+    memory = open_memory(store)
+    if observe:  # a scheduled request isn't a new message from you each time it runs
+        memory.observe(request, kind="message", channel=channel)
+    context, _ = memory.context_for(request)
+
+    def _ask(text: str, images: list[Image] | None = None) -> IntakeResult:
+        kw: dict[str, Any] = {"memory_context": context} if context else {}
+        if project is not None:
+            kw["project"] = project
+        if images:
+            kw["images"] = images
+        return ask(gateway, text, **kw)
+    intake = _ask(request, images)
+    out = HandleOutcome(intake)
+    try:
+        _route(store, gateway, intake, out, _ask, hub_factory, worktrees_dir, checkpoint_path)
+    finally:
+        if learn:
+            out.learned = _learn_quietly(store, gateway, memory)
+    return out
+
+
+def _learn_quietly(store: Store, gateway: Gateway, memory: Memory) -> ProfileOutcome | None:
+    """Learn once enough is waiting. Never breaks the request it runs after."""
+    try:
+        return learn_pending(memory, gateway.call)
+    except (GatewayError, BudgetHold, anthropic.AnthropicError) as e:
+        store.log_event(None, "memory_learn_failed", error=str(e)[:300])
+        return None
+
+
+def _route(store, gateway, intake, out, _ask, hub_factory, worktrees_dir,
+           checkpoint_path) -> None:
+    if intake.route is Route.ACT and intake.envelope is not None:
+        out.steps.append(_act_step(store, gateway, intake.envelope, hub_factory))
+    elif intake.route is Route.CHAIN:
+        store.log_event(intake.request_id, "chain_planned",
+                        steps=[{"route": s.route, "description": s.description}
+                               for s in intake.steps])
+        earlier: list[StepOutcome] = []
+        for i, step in enumerate(intake.steps, 1):
+            context = "".join(f"\n\nResult of step {j} ({s.route}): {s.summary}"
+                              for j, s in enumerate(earlier, 1))
+            description = step.description + (f"\n\nEarlier steps:{context}" if earlier else "")
+            if step.route is StepRoute.ACT:
+                limits = gateway.limits
+                env = TaskEnvelope(parent_task_id=intake.request_id,
+                                   target_department=Department.ARTIFACT_CREATOR,
+                                   description=description,
+                                   counters=LoopCounters.from_limits(limits),
+                                   budget=Budget(task_limit_usd=limits.task_budget_usd,
+                                                 daily_limit_usd=limits.daily_budget_usd))
+                store.save_task(env)
+                res = _act_step(store, gateway, env, hub_factory)
+            else:
+                # A code step needs its own Acceptance Criteria: one more intake call, on
+                # the step alone (with the earlier results), which must route to "code".
+                sub = _ask(description)
+                if sub.route is not Route.CODE or sub.envelope is None:
+                    out.steps.append(StepOutcome("code", step.description, None, "not_started",
+                                                 sub.answer or sub.unsupported_reason))
+                    out.stopped_reason = f"step {i} couldn't be turned into a coding task"
+                    break
+                res = _code_step(store, gateway, sub.envelope, worktrees_dir, checkpoint_path)
+            out.steps.append(res)
+            earlier.append(res)
+            if res.status != str(TaskStatus.DONE):
+                out.stopped_reason = f"step {i} ended {res.status}, so the chain stopped"
+                break
+        store.log_event(intake.request_id, "chain_finished", steps=len(out.steps),
+                        stopped=out.stopped_reason)
+
+
+def answer_action_approval(store: Store, approval: ApprovalRecord, approved: bool,
+                           note: str | None = None, hub_factory: Any = None) -> ArtifactOutcome:
+    files = open_files()
+    hub = (hub_factory or open_hub)(files)
+    with _lease(store, approval.task_id), hub:
+        return answer_action(store, hub, hub.config, Verifier(hub.config, hub, files),
+                             approval, approved, note)
+
+
+def open_memory(store: Store) -> Memory:
+    """Learner's memory: the one place Ezra remembers things about you (Stage B)."""
+    return Memory(store)
+
+
+def memory_context(store: Store, message: str, token_cap: int | None = None) -> str:
+    """For Clicker and other clients: a short prompt block of what's relevant about you.
+    No model call, so it's fast; empty when nothing is relevant."""
+    return open_memory(store).context_for(message, token_cap)[0]
+
+
+def learn_message(store: Store, gateway: Gateway | None, text: str, channel: str = "clicker",
+                  learn_now: bool = False) -> ProfileOutcome | None:
+    """For Clicker and other clients: give Learner one of your messages. Screen text is
+    refused (channel "screen"). Learning runs in batches unless learn_now."""
+    memory = open_memory(store)
+    memory.observe(text, kind="message", channel=channel)
+    if gateway is None:
+        return None
+    if learn_now:
+        return learn_pending(memory, gateway.call, force=True)
+    return _learn_quietly(store, gateway, memory)
+
+
+def usage(store: Store, days: int = 7) -> UsageReport:
+    return usage_report(store, days)
+
+
+def summarize_day(store: Store, gateway: Gateway, day: Any = None) -> SummaryOutcome:
+    return daily_summary(store, open_memory(store), gateway.call, day)
+
+
+def describe(out: HandleOutcome) -> str:
+    """One plain text answer for a handled request (CLI, schedules, Clicker)."""
+    r = out.intake
+    if r.route is Route.DIRECT:
+        return r.answer
+    if r.route is Route.UNSUPPORTED:
+        return f"Ezra can't do this yet: {r.unsupported_reason}"
+    if r.route is Route.CODE and r.envelope is not None:
+        return (f"Created task {r.envelope.task_id} for Code Joe: {r.task_title}. "
+                f"Start it with: ezra run {r.envelope.task_id}")
+    lines = [f"{s.route} ({s.status}): {s.summary}" for s in out.steps]
+    if out.stopped_reason:
+        lines.append(f"Stopped: {out.stopped_reason}")
+    return "\n".join(lines)
+
+
+def run_scheduled_job(store: Store, gateway: Gateway, job: str) -> str:
+    """What a schedule runs: a built-in job, or a request handled like one you typed."""
+    if job == "summary":
+        out = summarize_day(store, gateway)
+        return f"Summary saved to {out.path}" + ("" if out.checked else " (plain facts)")
+    if job == "learn":
+        res = learn_pending(open_memory(store), gateway.call, force=True)
+        return res.skipped or f"{len(res.applied)} memory change(s) applied"
+    return describe(handle(store, gateway, job, channel="schedule", observe=False))
 
 
 def open_store(db_path: Path | str = DB_PATH) -> Store:
@@ -67,12 +329,13 @@ def open_gateway(store: Store, client: Any = None) -> Gateway:
 def ask(gateway: Gateway, request: str, project: Path = PLAYGROUND_DIR, *,
         image: Image | None = None, images: list[Image] | None = None,
         read_links: Callable[..., list[PageRef]] | None = references.read_links,
-        use_memory: bool = True) -> IntakeResult:
+        use_memory: bool = True, memory_context: str = "") -> IntakeResult:
     """Route a request: answer it, turn it into a task for Code Joe, save or forget a fact,
     or explain why not.
     - image/images: pictures the intake call sees (their bytes are never stored).
     - read_links: reads the web pages linked in the request first (None skips that).
-    - use_memory: give intake the facts Ezra remembers about the user."""
+    - use_memory: give intake the facts Ezra remembers about the user.
+    - memory_context: Learner's profile block for this request (from handle())."""
     request_id = new_id("task")
     pages = read_links(request, gateway.store, request_id) if read_links else []
     facts = memory.facts_block(gateway.store) if use_memory else None
@@ -80,7 +343,8 @@ def ask(gateway: Gateway, request: str, project: Path = PLAYGROUND_DIR, *,
         gateway.store.log_event(request_id, "memory_read", facts=len(facts.ids),
                                 left_out=facts.left_out)
     return run_intake(gateway, request, project=project, limits=gateway.limits, image=image,
-                      images=images, pages=pages, facts=facts, request_id=request_id)
+                      images=images, pages=pages, facts=facts, request_id=request_id,
+                      memory_context=memory_context)
 
 
 def benchmark(kind: str, text: str) -> BenchmarkScore:
@@ -399,6 +663,8 @@ def answer_hold(store: Store, gateway: Gateway, approval_id: str, approved: bool
         raise RunError("That HOLD came from `ezra ask`; there's no task to resume. "
                        "Run the request again.")
     _check_not_running(store, approval.task_id)
+    if approval.kind == APPROVAL_KIND:
+        raise RunError("That's an action approval; use answer_action_approval.")
     extend = default_extension(approval) if extend_usd is None else extend_usd
     app, conn = _graph(store, gateway, checkpoint_path, worktrees_dir, learning)
     cfg = {"configurable": {"thread_id": approval.task_id}}

@@ -18,7 +18,7 @@ import { ActivityPanel } from "./components/ActivityPanel";
 // "Agents" holds the coding agents' views, unchanged in behaviour.
 export type Route =
   | { view: "plan" }
-  | { view: "notes" }
+  | { view: "notes"; id?: string }
   | { view: "overview" }
   | { view: "tasks" }
   | { view: "approvals" }
@@ -36,12 +36,14 @@ const SIMPLE = ["plan", "notes", "overview", "tasks", "approvals", "agents", "sy
 export function parseHash(hash = window.location.hash): Route {
   const h = hash.replace(/^#\/?/, "");
   if (h.startsWith("task/")) return { view: "task", id: h.slice(5) };
+  if (h.startsWith("notes/")) return { view: "notes", id: decodeURIComponent(h.slice(6)) };
   // "#/home" is what the Mac launcher opens: it lands on Notes & Planner.
   return (SIMPLE as readonly string[]).includes(h) ? { view: h as (typeof SIMPLE)[number] } : { view: "plan" };
 }
 
 export function go(route: Route) {
-  window.location.hash = route.view === "task" ? `/task/${route.id}` : `/${route.view}`;
+  window.location.hash = route.view === "task" ? `/task/${route.id}`
+    : route.view === "notes" && route.id ? `/notes/${route.id}` : `/${route.view}`;
 }
 
 export default function App() {
@@ -110,12 +112,13 @@ export default function App() {
   const bump = () => setTick((n) => n + 1);
 
   return (
-    <div className={`app space-${space}`}>
+    <div className={`app space-${space} ${route.view === "notes" ? "notes-mode" : ""}`}>
       <a className="skip" href="#content">Skip to content</a>
       <TopNav space={space} status={status} online={online} />
       {space === "studio" ? (
         <main className="studio" id="content">
-          <StudioView tab={route.view === "notes" ? "notes" : "plan"} tick={tick} />
+          <StudioView tab={route.view === "notes" ? "notes" : "plan"} tick={tick}
+                      noteId={route.view === "notes" ? route.id : undefined} />
         </main>
       ) : (
         <div className={`shell ${route.view === "agents" ? "wide" : ""}`}>

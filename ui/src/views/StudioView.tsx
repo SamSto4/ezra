@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { api, type Note, type PlanClash, type PlanItem } from "../api";
-import { ago, useFresh } from "../components/bits";
+import { api, type NoteSuggestion, type PlanClash, type PlanItem } from "../api";
+import { useFresh } from "../components/bits";
 import { addDays, clashText, dayName, greeting, hours, isoDay, localDate, when } from "../plan";
+import { NotesView } from "./NotesView";
 
-// Notes & Planner: where Ezra Studio opens. A yellow header, a white sheet with the
-// "Tell Ezra" box, then the plan (list + week) or the notes. Everything shown is exactly
-// what was entered; all text is rendered as text, never as HTML.
+// Notes & Planner: where Ezra Studio opens. The Planner: a yellow header, a white sheet with
+// the "Tell Ezra" box, then the plan (list + week) and what Ezra found in your notes. Notes:
+// full screen (NotesView). Everything shown is exactly what was entered; all text is
+// rendered as text, never as HTML.
 
 type Toast = { id: number; lines: { text: string; warn?: boolean }[]; undo?: () => void };
 
-export function StudioView({ tab, tick }: { tab: "plan" | "notes"; tick: number }) {
+export function StudioView({ tab, tick, noteId }: { tab: "plan" | "notes"; tick: number; noteId?: string }) {
   const today = isoDay(new Date());
   const [toast, setToast] = useState<Toast | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -19,6 +21,22 @@ export function StudioView({ tab, tick }: { tab: "plan" | "notes"; tick: number 
     timer.current = window.setTimeout(() => setToast(null), t.undo ? 8000 : 6000);
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const toastSlot = (
+      <div className="toast-slot" aria-live="polite" aria-atomic="true">
+        {toast && (
+          <div className="bubble-ezra toast" key={toast.id} role="status">
+            {toast.lines.map((l, k) => <p key={k} className={l.warn ? "warn-text" : ""}>{l.warn ? "⚠ " : ""}{l.text}</p>)}
+            <div className="toast-actions">
+              {toast.undo && <button className="chip chip-ink" onClick={() => { toast.undo?.(); setToast(null); }}>Undo</button>}
+              <button className="chip" onClick={() => setToast(null)} aria-label="Dismiss">Close</button>
+            </div>
+          </div>
+        )}
+      </div>
+  );
+
+  if (tab === "notes") return <><NotesView tick={tick} say={say} openId={noteId} />{toastSlot}</>;
 
   return (
     <>
@@ -37,24 +55,14 @@ export function StudioView({ tab, tick }: { tab: "plan" | "notes"; tick: number 
       <div className="sheet">
         <div className="sheet-inner">
           <nav className="subtabs" aria-label="Notes & Planner">
-            <a href="#/plan" className={tab === "plan" ? "on" : ""} aria-current={tab === "plan" ? "page" : undefined}>Planner</a>
-            <a href="#/notes" className={tab === "notes" ? "on" : ""} aria-current={tab === "notes" ? "page" : undefined}>Notes</a>
+            <a href="#/plan" className="on" aria-current="page">Planner</a>
+            <a href="#/notes">Notes</a>
           </nav>
-          {tab === "plan" ? <Planner today={today} tick={tick} say={say} /> : <Notes tick={tick} say={say} />}
+          <Planner today={today} tick={tick} say={say} />
         </div>
       </div>
 
-      <div className="toast-slot" aria-live="polite" aria-atomic="true">
-        {toast && (
-          <div className="bubble-ezra toast" key={toast.id} role="status">
-            {toast.lines.map((l, k) => <p key={k} className={l.warn ? "warn-text" : ""}>{l.warn ? "⚠ " : ""}{l.text}</p>)}
-            <div className="toast-actions">
-              {toast.undo && <button className="chip chip-ink" onClick={() => { toast.undo?.(); setToast(null); }}>Undo</button>}
-              <button className="chip" onClick={() => setToast(null)} aria-label="Dismiss">Close</button>
-            </div>
-          </div>
-        )}
-      </div>
+      {toastSlot}
     </>
   );
 }
@@ -64,6 +72,8 @@ export function StudioView({ tab, tick }: { tab: "plan" | "notes"; tick: number 
 function Planner({ today, tick, say }: { today: string; tick: number; say: (t: Omit<Toast, "id">) => void }) {
   const [items, setItems] = useState<PlanItem[] | null>(null);
   const [clashes, setClashes] = useState<PlanClash[]>([]);
+  const [found, setFound] = useState<NoteSuggestion[]>([]);
+  const [noteTitles, setNoteTitles] = useState<Map<string, string>>(new Map());
   const [error, setError] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,6 +86,10 @@ function Planner({ today, tick, say }: { today: string; tick: number; say: (t: O
     Promise.all([api.plan(today, 30), api.planClashes()])
       .then(([p, c]) => { setItems(p.items); setClashes(c); setError(""); })
       .catch((e) => setError(String(e).replace(/^Error: /, "")));
+    // Notes feed the plan; if this part fails the plan still shows.
+    Promise.all([api.planFromNotes(), api.notes()])
+      .then(([f, n]) => { setFound(f); setNoteTitles(new Map(n.map((x) => [x.id, x.title || x.text.split("\n")[0].slice(0, 40)]))); })
+      .catch(() => setFound([]));
   }, [today, tick, local]);
   const reload = () => setLocal((n) => n + 1);
 
@@ -108,6 +122,31 @@ function Planner({ today, tick, say }: { today: string; tick: number; say: (t: O
         reload();
       } });
     } catch (e) { setError(String(e)); }
+  }
+
+  async function fromNote(s: NoteSuggestion) {
+    try {
+      if (s.kind === "add") {
+        const saved = await api.noteToPlan(s.note_id, s.key);
+        say({ lines: [{ text: `Added: ${saved.item.title}, ${when(saved.item, today)}` },
+                      ...saved.clashes.map((c) => ({ text: clashText(c, saved.item.id), warn: true }))],
+              undo: async () => { await api.planRemove(saved.item.id); reload(); } });
+      } else {
+        const before = s.item;
+        const saved = await api.noteMovesPlan(s.note_id, s.key);
+        say({ lines: [{ text: `${saved.item.title} moved to ${when(saved.item, today)}.` },
+                      ...saved.clashes.map((c) => ({ text: clashText(c, saved.item.id), warn: true }))],
+              undo: async () => {
+                await api.planUpdate(before.id, { date: before.date, start: before.start, end: before.end, note_id: before.note_id ?? null });
+                reload();
+              } });
+      }
+      reload();
+    } catch (e) { setError(String(e).replace(/^Error: /, "")); reload(); }
+  }
+
+  async function skip(s: NoteSuggestion) {
+    try { await api.noteDismiss(s.note_id, s.key); reload(); } catch (e) { setError(String(e)); }
   }
 
   const list = items ?? [];
@@ -149,7 +188,8 @@ function Planner({ today, tick, say }: { today: string; tick: number; say: (t: O
           <h2 id="upcoming-h" className="section-label">Today & upcoming</h2>
           {items === null && !error && <div className="skeleton-list" aria-busy="true"><i /><i /><i /></div>}
           {items !== null && !list.length && <p className="empty">Nothing planned yet. Tell Ezra something above.</p>}
-          <PlanGroups items={list} today={today} clashIds={clashIds} newIds={newIds} toggle={toggle} remove={remove} />
+          <PlanGroups items={list} today={today} clashIds={clashIds} newIds={newIds} toggle={toggle} remove={remove} noteTitles={noteTitles} />
+          {!!found.length && <FoundInNotes found={found} today={today} act={fromNote} skip={skip} />}
         </section>
         <section className="week" aria-labelledby="week-h">
           <h2 id="week-h" className="section-label">This week</h2>
@@ -160,9 +200,9 @@ function Planner({ today, tick, say }: { today: string; tick: number; say: (t: O
   );
 }
 
-function PlanGroups({ items, today, clashIds, newIds, toggle, remove }: {
+function PlanGroups({ items, today, clashIds, newIds, toggle, remove, noteTitles }: {
   items: PlanItem[]; today: string; clashIds: Map<string, PlanClash[]>; newIds: Set<string>;
-  toggle: (i: PlanItem) => void; remove: (i: PlanItem) => void;
+  toggle: (i: PlanItem) => void; remove: (i: PlanItem) => void; noteTitles: Map<string, string>;
 }) {
   const groups: { key: string; label: string; items: PlanItem[] }[] = [];
   for (const i of items) {
@@ -193,6 +233,9 @@ function PlanGroups({ items, today, clashIds, newIds, toggle, remove }: {
                       {hours(i) && <span className="time" data-testid="plan-time">{hours(i)}</span>}
                       {i.kind !== "event" && <span className="kind">{i.kind}</span>}
                       {i.source !== "you" && <span>from {i.source === "clicker" ? "Clicker" : "Ezra"}</span>}
+                      {i.note_id && noteTitles.has(i.note_id) && (
+                        <a className="note-link" href={`#/notes/${i.note_id}`}>Note: {noteTitles.get(i.note_id)}</a>
+                      )}
                       {mine.length > 0 && <span className="warn-text">⚠ clash</span>}
                     </span>
                   </div>
@@ -238,82 +281,46 @@ function Week({ items, today, clashIds }: { items: PlanItem[]; today: string; cl
   );
 }
 
+function FoundInNotes({ found, today, act, skip }: {
+  found: NoteSuggestion[]; today: string; act: (s: NoteSuggestion) => void; skip: (s: NoteSuggestion) => void;
+}) {
+  return (
+    <section className="found" aria-labelledby="found-h">
+      <h2 id="found-h" className="section-label">Found in your notes</h2>
+      <ul className="found-list">
+        {found.map((s) => (
+          <li key={`${s.note_id}-${s.key}`} className="found-row" data-testid="found-row">
+            <span className="found-text">
+              {s.kind === "add" ? (
+                <><b>{s.item.title}</b> <span className="muted">{when(s.item, today)}</span></>
+              ) : (
+                <><b>{s.item.title}</b> <span className="warn-text">· note says {when(s.wanted, today)}, planner has {when(s.item, today)}</span></>
+              )}
+            </span>
+            <a className="note-link" href={`#/notes/${s.note_id}`}>{s.note_title || "Note"}</a>
+            <span className="found-acts">
+              <button className={`mini ${s.kind === "add" ? "mini-yellow" : "mini-ink"}`} onClick={() => act(s)}>
+                {s.kind === "add" ? "Add" : "Update plan"}
+              </button>
+              <button className="mini" onClick={() => skip(s)} aria-label={`Don't suggest ${s.item.title} again`}>Skip</button>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function QuickStarts({ focusAdd }: { focusAdd: () => void }) {
   return (
     <section className="quick-starts" aria-labelledby="qs-h">
       <h2 id="qs-h" className="section-label">Quick starts</h2>
       <div className="qs-grid">
         <button className="qs qs-ink" onClick={focusAdd}><strong>Plan something</strong><span>Type it like you'd say it</span></button>
-        <a className="qs qs-indigo" href="#/notes"><strong>Write a note</strong><span>Kept exactly as written</span></a>
+        <a className="qs qs-indigo" href="#/notes"><strong>Write a note</strong><span>Dates in it reach your plan</span></a>
         <a className="qs qs-butter" href="#/overview"><strong>Ask your agents</strong><span>Build or fix code</span></a>
         <div className="qs qs-mist" aria-disabled="true"><strong>Fitness</strong><span>Coming soon</span></div>
       </div>
     </section>
-  );
-}
-
-// ---------------------------------------------------------------- Notes
-
-function Notes({ tick, say }: { tick: number; say: (t: Omit<Toast, "id">) => void }) {
-  const [notes, setNotes] = useState<Note[] | null>(null);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [local, setLocal] = useState(0);
-  const fresh = useFresh();
-
-  useEffect(() => {
-    api.notes().then((n) => { setNotes(n); setError(""); }).catch((e) => setError(String(e).replace(/^Error: /, "")));
-  }, [tick, local]);
-  const reload = () => setLocal((n) => n + 1);
-
-  async function save() {
-    if (!text.trim() || busy) return;
-    setBusy(true); setError("");
-    try { await api.noteAdd(text); setText(""); say({ lines: [{ text: "Note saved." }] }); reload(); }
-    catch (e) { setError(String(e).replace(/^Error: /, "")); }
-    finally { setBusy(false); }
-  }
-
-  async function remove(n: Note) {
-    try {
-      await api.noteRemove(n.id); reload();
-      say({ lines: [{ text: "Note deleted." }], undo: async () => { await api.noteAdd(n.text, n.title); reload(); } });
-    } catch (e) { setError(String(e)); }
-  }
-
-  const list = notes ?? [];
-  const newIds = fresh(list.map((n) => n.id));
-  return (
-    <>
-      <form className="note-compose" onSubmit={(e) => { e.preventDefault(); save(); }}>
-        <label htmlFor="note-text" className="sr-only">New note</label>
-        <textarea id="note-text" value={text} onChange={(e) => setText(e.target.value)} rows={4}
-                  placeholder="Write a note…"
-                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} />
-        <div className="note-actions">
-          <button type="button" className="btn soft" disabled title="Coming soon">Summarize (soon)</button>
-          <button className="btn primary" disabled={busy || !text.trim()}>{busy ? "Saving…" : "Save note"}</button>
-        </div>
-      </form>
-      {error && <p className="error" role="alert">{error}</p>}
-      <h2 className="section-label">Notes</h2>
-      {notes === null && !error && <div className="skeleton-list" aria-busy="true"><i /><i /></div>}
-      {notes !== null && !list.length && <p className="empty">No notes yet.</p>}
-      <ul className="note-list">
-        {list.map((n, k) => (
-          <li key={n.id} className={`note ${newIds.has(n.id) ? "fresh" : ""}`} style={{ "--i": k } as CSSProperties} data-testid="note">
-            {n.title && <h3 className="note-title">{n.title}</h3>}
-            <p className="note-text" data-testid="note-text">{n.text}</p>
-            <div className="note-foot">
-              <span className="caption">{ago(n.created_at)}{n.source !== "you" ? ` · from ${n.source === "clicker" ? "Clicker" : "Ezra"}` : ""}</span>
-              <button className="icon-btn" aria-label="Delete note" title="Delete" onClick={() => remove(n)}>
-                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </>
   );
 }

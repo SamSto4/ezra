@@ -671,6 +671,28 @@ class Store(metaclass=_ThreadSafe):
                                  (limit,)).fetchall()
         return [Note.model_validate_json(r["record"]) for r in rows]
 
+    _NOTE_FIELDS = frozenset({"title", "text", "summary", "summary_of", "dismissed"})
+
+    def update_note(self, note_id: str, **changes: Any) -> Note:
+        """Change a note's title, text, summary or dismissed suggestions. Validated like a
+        new note (a blank text raises), and nothing is written if it fails. A change that
+        changes nothing writes nothing, so autosave doesn't flood the event stream."""
+        note = self.get_note(note_id)
+        if note is None:
+            raise KeyError(f"No note '{note_id}'")
+        unknown = set(changes) - self._NOTE_FIELDS
+        if unknown:
+            raise ValueError(f"Can't change {', '.join(sorted(unknown))}")
+        if all(getattr(note, k) == v for k, v in changes.items()):
+            return note
+        updated = Note.model_validate({**note.model_dump(), **changes, "updated_at": utcnow()})
+        with self.conn:
+            self.conn.execute("UPDATE notes SET updated_at=?, record=? WHERE id=?",
+                              (_ts(updated.updated_at), updated.model_dump_json(), note_id))
+            self._plan_event("note_updated", id=note_id, title=updated.title,
+                             changed=sorted(changes))
+        return updated
+
     def delete_note(self, note_id: str) -> Note:
         note = self.get_note(note_id)
         if note is None:

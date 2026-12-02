@@ -208,6 +208,15 @@ def _title(text: str) -> str:
     return t
 
 
+def has_date(text: str, today: dt.date) -> bool:
+    """Whether `text` names a day ("Thursday", "tomorrow", "3 Dec", "2026-12-04"). Notes use
+    this: a line with only a time ("run at 7am") isn't treated as a plan."""
+    try:
+        return _find_date(text, today)[1] is not None
+    except PlanParseError:
+        return False
+
+
 def parse_plan(text: str, today: dt.date, source: PlanSource = PlanSource.YOU) -> PlanItem:
     """The item `text` describes, not yet saved. `today` is the local date the phrase is
     relative to; pass it in so the result is reproducible."""

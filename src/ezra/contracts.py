@@ -480,6 +480,7 @@ class PlanItem(_Model):
     done: bool = False
     source: PlanSource = PlanSource.YOU
     note: str = ""
+    note_id: str | None = None  # the Studio note this came from, if any
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -501,12 +502,18 @@ class PlanItem(_Model):
 
 
 class Note(_Model):
-    """A free-text note. Stored exactly as written; a summary feature comes later."""
+    """A free-text note, stored exactly as written. `summary` is Ezra's short version, made
+    only when asked; `summary_of` fingerprints the text it was made from, so an edited note
+    shows its summary as out of date. `dismissed` holds the plan suggestions the user said
+    no to (keys from ezra.planner.notes), so they aren't offered again."""
 
     id: str = Field(default_factory=lambda: new_id("note"))
     title: str = ""
     text: str = Field(min_length=1)
     source: PlanSource = PlanSource.YOU
+    summary: str = ""
+    summary_of: str = ""
+    dismissed: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 

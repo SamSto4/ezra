@@ -97,18 +97,54 @@ test("delete removes it, and Undo brings it back", async () => {
   await expect.poll(titles).toContain("karate");
 });
 
-test("Notes: a note is saved and shown exactly as written", async () => {
+test("Notes: full screen, saved as written, and a dated line goes into the plan", async () => {
   await page.click('.subtabs a[href="#/notes"]');
-  const note = "Questions for the dentist:\n  - <script>alert(1)</script>\n  - cost?";
-  await page.fill("#note-text", note);
-  await page.getByRole("button", { name: "Save note" }).click();
-  // Compare raw text: toHaveText would squash the spaces this note depends on.
-  await expect.poll(() => page.getByTestId("note-text").first().textContent()).toBe(note);
-  await expect(page.getByRole("button", { name: "Summarize (soon)" })).toBeDisabled();
+  await expect(page.locator(".hero-band")).toHaveCount(0); // notes take the whole screen
+  await expect(page.getByText("Write your first note with +.")).toBeVisible();
+  await page.getByRole("button", { name: "New note" }).click();
+  await expect(page.locator("#note-title")).toBeFocused();
+  const body = "Questions for the dentist:\n  - <script>alert(1)</script>\n  - cost?\nPhysio Thursday 5pm";
+  await page.fill("#note-title", "Health");
+  await page.fill("#note-body", body);
+  // Saves on its own after a pause; then it's in the list with its preview.
+  await expect(page.locator(".nb-meta .caption")).toContainText("Saved");
+  await expect(page.getByTestId("note").first()).toContainText("Health");
+  const saved = await (await page.request.get("/api/notes")).json();
+  expect(saved.map((n: { text: string }) => n.text)).toEqual([body]); // exactly as typed
+  expect(await page.locator("#note-body").inputValue()).toBe(body);
+
+  // Ezra's take: the dated line, ready to add; nothing summarised without asking.
+  const found = page.getByTestId("ins-found");
+  await expect(found).toContainText("Physio");
+  await expect(page.getByRole("button", { name: "Summarise" })).toBeEnabled();
+  await found.getByRole("button", { name: "Add to planner" }).click();
+  await expect(page.locator(".toast")).toContainText("Added to planner: Physio");
+  await expect(found).toContainText("In planner");
+  await expect(page.getByTestId("note").first()).toContainText("1 in plan");
   if (SHOTS) {
     await page.locator(".toast .chip", { hasText: "Close" }).click();
-    await page.screenshot({ path: `${SHOTS}/notes-1280.png`, fullPage: true });
+    await page.screenshot({ path: `${SHOTS}/notes-1280.png` });
   }
+
+  // The plan item links back to its note.
+  await page.locator(".nb-top a", { hasText: "Planner" }).click();
+  const link = page.locator(".row .note-link", { hasText: "Note: Health" });
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(page.locator("#note-title")).toHaveValue("Health");
+  await page.locator(".nb-top a", { hasText: "Planner" }).click();
+  await expect(page.locator("#tell-ezra")).toBeVisible();
+});
+
+test("Planner: dates found in notes are offered, and can be skipped", async () => {
+  await page.request.post("/api/notes", { headers: { "X-Ezra-Client": "test" },
+                                          data: { title: "Errands", text: "Haircut Saturday" } });
+  await page.reload();
+  const row = page.getByTestId("found-row");
+  await expect(row).toContainText("Haircut");
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/planner-found-1280.png`, fullPage: true });
+  await row.getByRole("button", { name: "Don't suggest Haircut again" }).click();
+  await expect(row).toHaveCount(0);
 });
 
 test("tabs switch between the two spaces", async () => {
@@ -118,7 +154,7 @@ test("tabs switch between the two spaces", async () => {
   await page.waitForTimeout(450); // let the view crossfade finish before a screenshot
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/agents-overview-1280.png` });
   await page.click('.nav a[href="#/agents"]');
-  await expect(page.locator(".orbit").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your agents" })).toBeVisible();
   await page.waitForTimeout(450);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/agents-board-1280.png` });
   await page.locator(".tab", { hasText: "Notes & Planner" }).click();
@@ -145,7 +181,7 @@ test("390 wide: no sideways scrolling, and List/Week toggle", async ({ browser, 
   if (SHOTS) {
     await phone.screenshot({ path: `${SHOTS}/week-390.png`, fullPage: true });
     await phone.goto("/#/notes");
-    await expect(phone.locator(".note").first()).toBeVisible();
+    await expect(phone.getByTestId("note").first()).toBeVisible();
     await phone.screenshot({ path: `${SHOTS}/notes-390.png`, fullPage: true });
     await phone.goto("/#/overview");
     await expect(phone.locator(".sidebar")).toBeVisible();

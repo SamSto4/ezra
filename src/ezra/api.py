@@ -44,7 +44,9 @@ from ezra.gateway import (
     start_of_local_day,
 )
 from ezra.intake import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES, Image, IntakeError
+from ezra.learner import note_summary
 from ezra.learner.retrieval import plain_line
+from ezra.planner import notes as plan_notes
 from ezra.roster import agent_board, agent_stats, system_view
 from ezra.store import Store
 from ezra.trace import Trace
@@ -135,6 +137,7 @@ class PlanBody(BaseModel):
     start: dt.time | None = None
     end: dt.time | None = None
     note: str = ""
+    note_id: str | None = None
     source: PlanSource = PlanSource.YOU
 
 
@@ -149,6 +152,7 @@ class PlanPatch(BaseModel):
     end: dt.time | None = None
     done: bool | None = None
     note: str | None = None
+    note_id: str | None = None
 
 
 class NoteBody(BaseModel):
@@ -156,6 +160,19 @@ class NoteBody(BaseModel):
     text: str
     title: str = ""
     source: PlanSource = PlanSource.YOU
+
+
+class NotePatch(BaseModel):
+    """Only the fields sent are changed (the editor autosaves title and text)."""
+
+    model_config = {"extra": "forbid"}
+    title: str | None = None
+    text: str | None = None
+
+
+class SuggestionBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    key: str
 
 
 class AnswerBody(BaseModel):
@@ -565,6 +582,11 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
                 "clashes": [c.as_json() for c in planner.find_clashes(items)]}
 
     # Registered before /api/plan/{item_id}.
+    @app.get("/api/plan/from-notes")
+    def plan_from_notes() -> list[dict[str, Any]]:
+        """"Found in your notes": dated lines not yet planned, and plans a note disagrees with."""
+        return with_store(lambda s: plan_notes.suggestions(s, planner.local_today()))
+
     @app.get("/api/plan/clashes")
     def plan_clashes(days: int | None = None) -> list[dict[str, Any]]:
         return [c.as_json() for c in with_store(lambda s: planner.upcoming_clashes(s, days))]
@@ -621,6 +643,74 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return _dump(with_store(lambda s: s.add_note(note)))
+
+    # Registered before /api/notes/{note_id}/...
+    @app.get("/api/notes/brief")
+    def notes_brief() -> list[dict[str, Any]]:
+        """Per note: a preview or summary, and how it relates to the plan (list tags)."""
+        return with_store(lambda s: plan_notes.briefs(s, planner.local_today()))
+
+    @app.patch("/api/notes/{note_id}")
+    def note_update(note_id: str, body: NotePatch) -> dict[str, Any]:
+        changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+        try:
+            return _dump(with_store(lambda s: s.update_note(note_id, **changes)))
+        except KeyError as e:
+            raise HTTPException(404, f"No note '{note_id}'.") from e
+        except ValueError as e:
+            raise HTTPException(400, "A note can't be blank." if "blank" in str(e)
+                                else str(e)) from e
+
+    @app.get("/api/notes/{note_id}/insights")
+    def note_insights(note_id: str) -> dict[str, Any]:
+        try:
+            return with_store(lambda s: plan_notes.note_insights(
+                s, note_id, planner.local_today()).as_json())
+        except KeyError as e:
+            raise HTTPException(404, f"No note '{note_id}'.") from e
+
+    def _from_note(fn: Callable[..., Any], note_id: str, key: str) -> dict[str, Any]:
+        try:
+            item, clashes = with_store(lambda s: fn(s, note_id, key, planner.local_today()))
+        except KeyError as e:
+            raise HTTPException(404, f"No note '{note_id}'.") from e
+        except LookupError as e:
+            raise HTTPException(409, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"item": _dump(item), "clashes": [c.as_json() for c in clashes]}
+
+    @app.post("/api/notes/{note_id}/plan", status_code=201)
+    def note_to_plan(note_id: str, body: SuggestionBody) -> dict[str, Any]:
+        return _from_note(plan_notes.add_from_note, note_id, body.key)
+
+    @app.post("/api/notes/{note_id}/move")
+    def note_moves_plan(note_id: str, body: SuggestionBody) -> dict[str, Any]:
+        return _from_note(plan_notes.move_to_note, note_id, body.key)
+
+    @app.post("/api/notes/{note_id}/dismiss")
+    def note_dismiss(note_id: str, body: SuggestionBody) -> dict[str, Any]:
+        try:
+            return _dump(with_store(lambda s: plan_notes.dismiss(s, note_id, body.key)))
+        except KeyError as e:
+            raise HTTPException(404, f"No note '{note_id}'.") from e
+
+    @app.post("/api/notes/{note_id}/summarize")
+    def note_summarize(note_id: str) -> dict[str, Any]:
+        store = open_store()
+        try:
+            note, inv = note_summary.summarize_note(store, open_gateway(store), note_id)
+        except KeyError as e:
+            raise HTTPException(404, f"No note '{note_id}'.") from e
+        except MissingCredentials as e:
+            raise HTTPException(503, str(e)) from e
+        except BudgetHold as hold:
+            raise HTTPException(409, {"hold": _dump(hold.approval)}) from hold
+        except (ModelRefusal, GatewayError, note_summary.SummaryError) as e:
+            raise HTTPException(502, str(e)) from e
+        finally:
+            store.close()
+        return {"note": _dump(note), "cost_usd": inv.actual_cost_usd or 0.0}
 
     @app.delete("/api/notes/{note_id}")
     def note_delete(note_id: str) -> dict[str, Any]:

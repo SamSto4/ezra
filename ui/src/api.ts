@@ -192,6 +192,7 @@ export interface PlanItem {
   done: boolean;
   source: "you" | "ezra" | "clicker";
   note: string;
+  note_id?: string | null; // the Studio note it came from
   created_at: string;
   updated_at: string;
 }
@@ -212,9 +213,35 @@ export interface Note {
   title: string;
   text: string;
   source: "you" | "ezra" | "clicker";
+  summary?: string;      // Ezra's short version, made when asked
+  summary_of?: string;
+  dismissed?: string[];
   created_at: string;
   updated_at: string;
 }
+
+/** What the notes list shows for one note (src/ezra/planner/notes.py). */
+export interface NoteBrief {
+  id: string;
+  preview: string;
+  summary: string;   // "" unless made and still up to date
+  in_plan: number;
+  to_add: number;
+  conflicts: number;
+}
+
+export interface NoteInsights extends NoteBrief {
+  summary_stale: boolean;
+  found: { key: string; line: string; item: PlanItem; linked: PlanItem | null }[];
+  moves: { key: string; line: string; wanted: PlanItem; item: PlanItem }[];
+  clashes: ({ key: string } & PlanClash)[];
+  related: { id: string; title: string; preview: string; shared: string[] }[];
+}
+
+/** "Found in your notes", for the Planner. */
+export type NoteSuggestion =
+  | { kind: "add"; note_id: string; note_title: string; key: string; line: string; item: PlanItem }
+  | { kind: "move"; note_id: string; note_title: string; key: string; line: string; wanted: PlanItem; item: PlanItem };
 
 /** One picture sent with a request: base64 without the data: prefix. */
 export interface AskImage {
@@ -330,6 +357,15 @@ export const api = {
   planClashes: () => call<PlanClash[]>("/api/plan/clashes"),
   notes: () => call<Note[]>("/api/notes"),
   noteAdd: (text: string, title = "") => post<Note>("/api/notes", { text, title }),
+  noteUpdate: (id: string, changes: { title?: string; text?: string }) =>
+    call<Note>(`/api/notes/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
+  noteBriefs: () => call<NoteBrief[]>("/api/notes/brief"),
+  noteInsights: (id: string) => call<NoteInsights>(`/api/notes/${id}/insights`),
+  noteToPlan: (id: string, key: string) => post<PlanSaved>(`/api/notes/${id}/plan`, { key }),
+  noteMovesPlan: (id: string, key: string) => post<PlanSaved>(`/api/notes/${id}/move`, { key }),
+  noteDismiss: (id: string, key: string) => post<Note>(`/api/notes/${id}/dismiss`, { key }),
+  noteSummarize: (id: string) => post<{ note: Note; cost_usd: number }>(`/api/notes/${id}/summarize`),
+  planFromNotes: () => call<NoteSuggestion[]>("/api/plan/from-notes"),
   noteRemove: (id: string) => call<{ removed: Note }>(`/api/notes/${id}`, { method: "DELETE" }),
   planAdd: (body: { text: string } | Partial<PlanItem>) => post<PlanSaved>("/api/plan", body),
   planUpdate: (id: string, changes: Partial<PlanItem>) =>

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import anthropic
 
-from ezra import core, memory, planner
+from ezra import core, memory, planner, projects
 from ezra.contracts import AcceptanceCriterion, ModelInvocation
 from ezra.gateway import BudgetHold, GatewayError, MissingCredentials, ModelRefusal
 from ezra.intake import MAX_IMAGE_BYTES, Image, IntakeError, Route
@@ -44,8 +44,15 @@ def _cmd_ask(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as e:
             print(f"Couldn't attach that image: {e}", file=sys.stderr)
             return EXIT_ERROR
+        project = None
+        if args.project:
+            try:
+                project = projects.resolve(args.project)
+            except projects.ProjectError as e:
+                print(str(e), file=sys.stderr)
+                return EXIT_ERROR
         handled = core.handle(store, core.open_gateway(store), " ".join(args.request),
-                              images=images)
+                              images=images, project=project)
     except MissingCredentials as e:
         print(str(e), file=sys.stderr)
         return EXIT_ERROR
@@ -119,6 +126,24 @@ def _load_image(path: str) -> Image:
     if len(data) > MAX_IMAGE_BYTES:
         raise ValueError(f"{p.name} is over 5 MB")
     return Image(media_type=media_type, data=data)
+
+
+def _cmd_project(args: argparse.Namespace) -> int:
+    try:
+        if args.action == "new":
+            p = projects.new_project(args.name, args.about)
+            print(f"Made project {p.name} at {p.path}")
+            print(f'Give Code Joe a task in it: ezra ask --project {p.name} "..."')
+            return EXIT_OK
+    except (projects.ProjectError, OSError) as e:
+        print(f"Couldn't make that project: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    found = projects.list_projects()
+    if not found:
+        print(f"No projects yet in {projects.PROJECTS_DIR}. Start one: ezra project new <name>")
+    for p in found:
+        print(f"{p.name:24} {p.description}")
+    return EXIT_OK
 
 
 def _cmd_facts(args: argparse.Namespace) -> int:
@@ -995,7 +1020,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument("request", nargs="+")
     p_ask.add_argument("--image", action="append", metavar="PATH",
                        help="Attach an image (PNG, JPEG, WebP or GIF); repeat for more")
+    p_ask.add_argument("--project", metavar="NAME",
+                       help="Code Joe works in ~/Ezra/projects/NAME instead of the playground")
     p_ask.set_defaults(func=_cmd_ask)
+    p_prj = sub.add_parser("project", help="Ezra's own projects in ~/Ezra/projects")
+    p_prj.set_defaults(func=_cmd_project, action="list")
+    prj_sub = p_prj.add_subparsers(dest="action")
+    prj_sub.add_parser("list", help="Your projects (default)")
+    p_pnew = prj_sub.add_parser("new", help="Start a project: a folder with its own git repo")
+    p_pnew.add_argument("name")
+    p_pnew.add_argument("--about", default="", help="One line for the README")
     p_fct = sub.add_parser("facts", help="Facts you asked Ezra to remember (\"remember ...\")")
     p_fct.set_defaults(func=_cmd_facts, action="list")
     fct_sub = p_fct.add_subparsers(dest="action")

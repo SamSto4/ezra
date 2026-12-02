@@ -38,3 +38,13 @@ def git_repo(tmp_path: Path) -> Path:
     for cmd in (["init", "-q"], ["add", "-A"], [*ident, "commit", "-q", "-m", "init"]):
         subprocess.run(["git", *cmd], cwd=repo, check=True, capture_output=True)
     return repo
+
+
+@pytest.fixture(autouse=True)
+def _projects_dir(tmp_path, monkeypatch):
+    """Ezra's projects folder (~/Ezra/projects on the Mac) goes to a temp folder in tests."""
+    from ezra import core, projects
+    root = tmp_path / "ezra-projects"
+    monkeypatch.setattr(projects, "PROJECTS_DIR", root)
+    monkeypatch.setattr(core, "PROJECTS_DIR", root)
+    return root

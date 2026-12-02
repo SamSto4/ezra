@@ -176,3 +176,8 @@ Details and live results are in `docs/phase-1-plan.md` §9.
   - The fake client stores message lists by reference, so read the tool-results message by index, not with `[-1]`.
 - **Deterministic HOLD tests** need token counts large enough that D-016 can't shrink the call to fit (see `_plan_hold` in `tests/test_code_joe.py`).
 - **A memory file** for this project exists in the previous agent's memory directory. Its facts are repeated here.
+- **Roadmap Stage 2, added 2026-12-02:** Ezra's own projects in `~/Ezra/projects` (override with `EZRA_PROJECTS_DIR`).
+  - `ezra project new <name> [--about "..."]` makes `~/Ezra/projects/<name>` with its own git repo (README, .gitignore, pyproject.toml, tests/acceptance/, first commit). `ezra project list`.
+  - `ezra ask --project <name> "..."`: Code Joe works in that project instead of the playground (same worktrees, path guard and Guardian).
+  - The projects folder is put on the file access list (write) the first time Ezra opens it; if you remove it, it stays removed.
+  - API: `GET/POST /api/projects`.

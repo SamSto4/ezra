@@ -19,7 +19,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from ezra import memory, references
-from ezra.artifact_creator.access import AccessList
+from ezra.artifact_creator.access import AccessError, AccessList
 from ezra.artifact_creator.agent import (
     APPROVAL_KIND,
     ArtifactOutcome,
@@ -40,6 +40,7 @@ from ezra.code_joe.graph import Context, build_graph
 from ezra.config import (
     DATA_DIR,
     PLAYGROUND_DIR,
+    PROJECTS_DIR,
     LearningConfig,
     load_learning,
     load_limits,
@@ -79,8 +80,14 @@ WORKTREES_DIR = DATA_DIR / "worktrees"
 
 
 def open_files() -> FileService:
-    """Your allowed files (Artifact Creator). Reads .ezra/access.yaml fresh each time."""
-    return FileService(AccessList())
+    """Your allowed files (Artifact Creator). Reads .ezra/access.yaml fresh each time.
+    Ezra's projects folder is granted (write) the first time; remove it like any grant."""
+    access = AccessList()
+    try:
+        access.apply_default(PROJECTS_DIR)
+    except (OSError, AccessError):
+        pass  # can't create or allow it here: the list just stays as you set it
+    return FileService(access)
 
 
 def open_hub(files: FileService | None = None, config: McpConfig | None = None,

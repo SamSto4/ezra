@@ -84,6 +84,7 @@ class AccessList:
         self.path = Path(path)
         roots = ezra_roots if ezra_roots is not None else (PROJECT_ROOT, DATA_DIR)
         self.ezra_roots = tuple(Path(r).resolve() for r in roots)
+        self._defaults_applied: list[str] = []
         self._grants = self._load()
 
     # ---- storage -------------------------------------------------------------------
@@ -91,6 +92,7 @@ class AccessList:
         if not self.path.exists():
             return []
         raw = yaml.safe_load(self.path.read_text()) or {}
+        self._defaults_applied = [str(d) for d in raw.get("defaults_applied", [])]
         return [Grant(Path(g["path"]), Mode(g["mode"]), bool(g["is_dir"]), str(g["added_at"]))
                 for g in raw.get("grants", [])]
 
@@ -99,6 +101,8 @@ class AccessList:
         data = {"version": 1, "grants": [
             {"path": str(g.path), "mode": g.mode.value, "is_dir": g.is_dir, "added_at": g.added_at}
             for g in self._grants]}
+        if self._defaults_applied:
+            data["defaults_applied"] = self._defaults_applied
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(yaml.safe_dump(data, sort_keys=False))
         tmp.replace(self.path)
@@ -118,6 +122,19 @@ class AccessList:
         grant = Grant(resolved, Mode(mode), resolved.is_dir(),
                       datetime.now(UTC).isoformat(timespec="seconds"))
         self._grants = [g for g in self._grants if _fold(g.path) != _fold(resolved)] + [grant]
+        self._save()
+        return grant
+
+    def apply_default(self, path: Path | str, mode: Mode = Mode.WRITE) -> Grant | None:
+        """Grant a default folder once (creating it if needed), e.g. ~/Ezra/projects.
+        Remembered in the file, so if you remove it later it stays removed."""
+        p = Path(path).expanduser()
+        key = str(p)
+        if key in self._defaults_applied:
+            return None
+        p.mkdir(parents=True, exist_ok=True)
+        grant = self.add(p, mode)  # saves, after the same protected-place checks
+        self._defaults_applied.append(key)
         self._save()
         return grant
 

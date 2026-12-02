@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +16,9 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 DATA_DIR = PROJECT_ROOT / ".ezra"
 # Phase 1: Code Joe works only on the playground repo (docs/phase-1-plan.md §6).
 PLAYGROUND_DIR = PROJECT_ROOT / "playground"
+# Ezra's own projects (approved 2026-12-01): ~/Ezra/projects, one git repo per project.
+# Override with EZRA_PROJECTS_DIR (tests do).
+PROJECTS_DIR = Path(os.environ.get("EZRA_PROJECTS_DIR", "~/Ezra/projects")).expanduser()
 
 
 class OperationRoute(BaseModel):

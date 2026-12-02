@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ezra import core, planner, references
+from ezra import core, planner, projects, references
 from ezra import memory as ezra_memory
 from ezra.agent_map import build_map
 from ezra.contracts import LessonStatus, Note, PlanItem, PlanKind, PlanSource
@@ -112,6 +112,11 @@ def _images(body: AskBody) -> list[Image]:
 
 class MemoryBody(BaseModel):
     text: str
+
+
+class ProjectBody(BaseModel):
+    name: str
+    about: str = ""
 
 
 class RunBody(BaseModel):
@@ -321,6 +326,21 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
     @app.get("/api/memory/{memory_id}/history")
     def memory_history(memory_id: str) -> list[dict[str, Any]]:
         return with_store(lambda s: ezra_memory.history(s, memory_id))
+
+    # -- Ezra's own projects (~/Ezra/projects) -----------------------------------------
+
+    @app.get("/api/projects")
+    def project_list() -> list[dict[str, Any]]:
+        return [{"name": p.name, "path": str(p.path), "about": p.description}
+                for p in projects.list_projects()]
+
+    @app.post("/api/projects")
+    def project_new(body: ProjectBody) -> dict[str, Any]:
+        try:
+            p = projects.new_project(body.name, body.about)
+        except projects.ProjectError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"name": p.name, "path": str(p.path), "about": p.description}
 
     @app.post("/api/memory")
     def memory_add(body: MemoryBody) -> dict[str, Any]:

@@ -123,6 +123,26 @@ CREATE TABLE IF NOT EXISTS lesson_history (
     record      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_lesson_history ON lesson_history(lesson_id);
+CREATE TABLE IF NOT EXISTS memories (
+    memory_id   TEXT PRIMARY KEY,
+    text        TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    active      INTEGER NOT NULL DEFAULT 1,
+    version     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS memory_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id   TEXT NOT NULL,
+    version     INTEGER NOT NULL,
+    action      TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_history ON memory_history(memory_id);
 CREATE TABLE IF NOT EXISTS lesson_uses (
     task_id     TEXT NOT NULL,
     lesson_id   TEXT NOT NULL,
@@ -523,3 +543,72 @@ class Store(metaclass=_ThreadSafe):
             "SELECT 1 FROM events WHERE task_id=? AND kind=? LIMIT 1", (task_id, kind)
         ).fetchone()
         return row is not None
+
+    # -- memory: facts the user asked Ezra to keep ------------------------------------
+    # One row per fact, edited in place; every change also goes to memory_history, so
+    # nothing is lost and the UI can show what changed. "Forget" sets active=0.
+
+    def _memory_row(self, memory_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM memories WHERE memory_id=?",
+                                (memory_id,)).fetchone()
+        return dict(row) if row else None
+
+    def add_memory(self, memory_id: str, text: str, source: str) -> dict[str, Any]:
+        now = _ts()
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO memories (memory_id, text, source, active, version, created_at, "
+                "updated_at) VALUES (?, ?, ?, 1, 1, ?, ?)", (memory_id, text, source, now, now))
+            self.conn.execute(
+                "INSERT INTO memory_history (memory_id, version, action, text, source, "
+                "created_at) VALUES (?, 1, 'saved', ?, ?, ?)", (memory_id, text, source, now))
+        return self._memory_row(memory_id)
+
+    def update_memory(self, memory_id: str, text: str, source: str) -> dict[str, Any] | None:
+        row = self._memory_row(memory_id)
+        if row is None or not row["active"]:
+            return None
+        now, version = _ts(), row["version"] + 1
+        with self.conn:
+            self.conn.execute("UPDATE memories SET text=?, version=?, updated_at=? "
+                              "WHERE memory_id=?", (text, version, now, memory_id))
+            self.conn.execute(
+                "INSERT INTO memory_history (memory_id, version, action, text, source, "
+                "created_at) VALUES (?, ?, 'edited', ?, ?, ?)",
+                (memory_id, version, text, source, now))
+        return self._memory_row(memory_id)
+
+    def forget_memory(self, memory_id: str, source: str) -> bool:
+        row = self._memory_row(memory_id)
+        if row is None or not row["active"]:
+            return False
+        now, version = _ts(), row["version"] + 1
+        with self.conn:
+            self.conn.execute("UPDATE memories SET active=0, version=?, updated_at=? "
+                              "WHERE memory_id=?", (version, now, memory_id))
+            self.conn.execute(
+                "INSERT INTO memory_history (memory_id, version, action, text, source, "
+                "created_at) VALUES (?, ?, 'forgotten', ?, ?, ?)",
+                (memory_id, version, row["text"], source, now))
+        return True
+
+    def list_memories(self, include_forgotten: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM memories"
+        if not include_forgotten:
+            sql += " WHERE active=1"
+        rows = self.conn.execute(sql + " ORDER BY created_at").fetchall()
+        return [dict(r) for r in rows]
+
+    def memory_history(self, memory_id: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT version, action, text, source, created_at FROM memory_history "
+            "WHERE memory_id=? ORDER BY id", (memory_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def touch_memories(self, memory_ids: list[str]) -> None:
+        if not memory_ids:
+            return
+        now = _ts()
+        with self.conn:
+            self.conn.executemany("UPDATE memories SET last_used_at=? WHERE memory_id=?",
+                                  [(now, m) for m in memory_ids])

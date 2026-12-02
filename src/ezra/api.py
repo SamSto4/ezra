@@ -30,7 +30,10 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ezra import core
+from ezra import core, references
+from ezra import memory as ezra_memory
+from ezra.agent_map import build_map
+from ezra.contracts import LessonStatus
 from ezra.gateway import (
     BudgetHold,
     Gateway,
@@ -39,7 +42,7 @@ from ezra.gateway import (
     ModelRefusal,
     start_of_local_day,
 )
-from ezra.intake import IMAGE_TYPES, MAX_IMAGE_BYTES, Image, IntakeError
+from ezra.intake import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES, Image, IntakeError
 from ezra.learner.retrieval import plain_line
 from ezra.roster import agent_board, agent_stats, system_view
 from ezra.store import Store
@@ -60,32 +63,50 @@ class Job:
     started_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
+class ImageBody(BaseModel):
+    base64: str
+    media_type: str
+
+
 class AskBody(BaseModel):
     request: str
-    image_base64: str | None = None  # optional screenshot, "image/jpeg" or "image/png"
+    image_base64: str | None = None  # optional screenshot (the Mac app sends this one)
     image_media_type: str | None = None
+    images: list[ImageBody] = []  # the web UI's uploads, up to MAX_IMAGES
 
 
-def _image(body: AskBody) -> Image | None:
-    """The attached screenshot, checked; HTTP 400 for anything off."""
-    if body.image_base64 is None and body.image_media_type is None:
-        return None
-    if not body.image_base64 or not body.image_media_type:
-        raise HTTPException(400, "Send image_base64 and image_media_type together.")
-    if body.image_media_type not in IMAGE_TYPES:
-        raise HTTPException(400, "image_media_type must be image/jpeg or image/png.")
+def _decode_image(b64: str, media_type: str) -> Image:
+    if media_type not in IMAGE_TYPES:
+        raise HTTPException(400, "Images must be PNG, JPEG, WebP or GIF.")
     # Check the encoded size first so a huge upload is never decoded.
-    if len(body.image_base64) > (MAX_IMAGE_BYTES // 3 + 1) * 4 + 4:
+    if len(b64) > (MAX_IMAGE_BYTES // 3 + 1) * 4 + 4:
         raise HTTPException(400, "The image is over 5 MB.")
     try:
-        data = base64.b64decode(body.image_base64, validate=True)
+        data = base64.b64decode(b64, validate=True)
     except (binascii.Error, ValueError) as e:
-        raise HTTPException(400, "image_base64 isn't valid base64.") from e
+        raise HTTPException(400, "The image isn't valid base64.") from e
     if not data:
         raise HTTPException(400, "The image is empty.")
     if len(data) > MAX_IMAGE_BYTES:
         raise HTTPException(400, "The image is over 5 MB.")
-    return Image(media_type=body.image_media_type, data=data)
+    return Image(media_type=media_type, data=data)
+
+
+def _images(body: AskBody) -> list[Image]:
+    """Every attached image, checked; HTTP 400 for anything off."""
+    out: list[Image] = []
+    if body.image_base64 is not None or body.image_media_type is not None:
+        if not body.image_base64 or not body.image_media_type:
+            raise HTTPException(400, "Send image_base64 and image_media_type together.")
+        out.append(_decode_image(body.image_base64, body.image_media_type))
+    if len(out) + len(body.images) > MAX_IMAGES:
+        raise HTTPException(400, f"Attach at most {MAX_IMAGES} images.")
+    out += [_decode_image(i.base64, i.media_type) for i in body.images]
+    return out
+
+
+class MemoryBody(BaseModel):
+    text: str
 
 
 class RunBody(BaseModel):
@@ -132,9 +153,11 @@ def outcome_json(out: core.RunOutcome) -> dict[str, Any]:
 def create_app(open_store: Callable[[], Store] = core.open_store,
                open_gateway: Callable[[Store], Gateway] = core.open_gateway,
                run_kwargs: dict[str, Any] | None = None,
-               poll_seconds: float = 0.5) -> FastAPI:
+               poll_seconds: float = 0.5,
+               read_links: Callable[..., Any] = references.read_links) -> FastAPI:
     """`open_store`/`open_gateway` and `run_kwargs` (checkpoint and worktree paths) are
-    injectable so tests can use temporary files and scripted models."""
+    injectable so tests can use temporary files and scripted models. `read_links` reads the
+    web pages linked in a request (tests pass a fake, so they never go online)."""
     app = FastAPI(title="Ezra", docs_url=None, redoc_url=None, openapi_url=None)
     jobs: dict[str, Job] = {}
     jobs_lock = threading.Lock()
@@ -233,6 +256,50 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
     def agents() -> list[dict[str, Any]]:
         return with_store(agent_stats)
 
+    @app.get("/api/map")
+    def live_map(task_id: str | None = None) -> dict[str, Any]:
+        """Which agents and tools a task used, with calls, tokens and cost. No model call."""
+        return with_store(lambda s: build_map(s, task_id))
+
+    # -- memory: facts about the user (the Memory page) --------------------------------
+
+    def _memory_view(store: Store) -> dict[str, Any]:
+        facts = store.list_memories(include_forgotten=True)
+        block = ezra_memory.facts_block(store)
+        return {"facts": facts,
+                "in_context": block.ids if block else [],
+                "block_chars": len(block.text) if block else 0,
+                "max_block_chars": ezra_memory.MAX_BLOCK_CHARS,
+                "lessons_active": len(store.lessons(status=LessonStatus.ACTIVE))}
+
+    @app.get("/api/memory")
+    def memory_view() -> dict[str, Any]:
+        return with_store(_memory_view)
+
+    @app.get("/api/memory/{memory_id}/history")
+    def memory_history(memory_id: str) -> list[dict[str, Any]]:
+        return with_store(lambda s: s.memory_history(memory_id))
+
+    @app.post("/api/memory")
+    def memory_add(body: MemoryBody) -> dict[str, Any]:
+        try:
+            return with_store(lambda s: ezra_memory.remember(s, body.text, "ui"))
+        except ezra_memory.MemoryError_ as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/memory/{memory_id}")
+    def memory_edit(memory_id: str, body: MemoryBody) -> dict[str, Any]:
+        try:
+            return with_store(lambda s: ezra_memory.edit(s, memory_id, body.text, "ui"))
+        except ezra_memory.MemoryError_ as e:
+            raise HTTPException(404 if "No memory" in str(e) else 400, str(e)) from e
+
+    @app.post("/api/memory/{memory_id}/forget")
+    def memory_forget(memory_id: str) -> dict[str, Any]:
+        if not with_store(lambda s: ezra_memory.forget(s, memory_id, "ui")):
+            raise HTTPException(404, f"No memory {memory_id}.")
+        return {"forgotten": memory_id}
+
     @app.get("/api/approvals")
     def approvals() -> list[dict[str, Any]]:
         return [_dump(a) for a in with_store(core.pending_approvals)]
@@ -269,10 +336,11 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
     def ask(body: AskBody) -> dict[str, Any]:
         if not body.request.strip():
             raise HTTPException(400, "Ask something first.")
-        image = _image(body)
+        images = _images(body)
         store = open_store()
         try:
-            result = core.ask(open_gateway(store), body.request, image=image)
+            result = core.ask(open_gateway(store), body.request, images=images,
+                              read_links=read_links)
         except MissingCredentials as e:
             raise HTTPException(503, str(e)) from e
         except BudgetHold as hold:
@@ -284,6 +352,8 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
         return {"route": str(result.route), "answer": result.answer,
                 "unsupported_reason": result.unsupported_reason, "title": result.task_title,
                 "task": _dump(result.envelope) if result.envelope else None,
+                "remembered": result.remembered, "forgotten": result.forgotten,
+                "request_id": result.request_id,
                 "cost_usd": sum(i.actual_cost_usd or 0.0 for i in result.invocations)}
 
     def start_job(task_id: str, action: str, fn: Callable[[Store, Gateway], Any]) -> Job:

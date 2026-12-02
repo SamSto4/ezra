@@ -9,6 +9,7 @@ import { ApprovalsView } from "./views/ApprovalsView";
 import { AgentsView } from "./views/AgentsView";
 import { SystemView } from "./views/SystemView";
 import { LessonsView } from "./views/LessonsView";
+import { MemoryView } from "./views/MemoryView";
 import { ActivityPanel } from "./components/ActivityPanel";
 
 export type Route =
@@ -18,12 +19,14 @@ export type Route =
   | { view: "agents" }
   | { view: "system" }
   | { view: "lessons" }
+  | { view: "memory" }
   | { view: "task"; id: string };
 
 function parseHash(): Route {
   const h = window.location.hash.replace(/^#\/?/, "");
   if (h.startsWith("task/")) return { view: "task", id: h.slice(5) };
-  if (h === "tasks" || h === "approvals" || h === "agents" || h === "system" || h === "lessons") return { view: h };
+  if (h === "tasks" || h === "approvals" || h === "agents" || h === "system" || h === "lessons"
+      || h === "memory") return { view: h };
   return { view: "home" };
 }
 
@@ -104,8 +107,9 @@ export default function App() {
         {route.view === "agents" && <AgentsView tick={tick} events={events} onChange={bump} />}
         {route.view === "system" && <SystemView system={system} status={status} />}
         {route.view === "lessons" && <LessonsView tick={tick} onChange={bump} />}
+        {route.view === "memory" && <MemoryView tick={tick} onChange={bump} />}
         {route.view === "approvals" && <ApprovalsView tick={tick} onChange={bump} />}
-        {route.view === "task" && <TaskView id={route.id} tick={tick} onChange={bump} system={system} />}
+        {route.view === "task" && <TaskView id={route.id} tick={tick} onChange={bump} system={system} events={events} />}
       </div></main>
       <aside className="rail" hidden={route.view === "agents"}>
         <ActivityPanel events={events} tasks={tasks} />

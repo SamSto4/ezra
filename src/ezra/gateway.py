@@ -117,7 +117,8 @@ class Gateway:
              prompt_name: str | None = None,
              context: list[tuple[str, str]] | None = None,
              system_context: str | None = None,
-             context_refs: list[str] | None = None) -> GatewayResponse:
+             context_refs: list[str] | None = None,
+             system_context_label: str = "lessons") -> GatewayResponse:
         """One model call. Optional knobs:
         - tools: client tools for an agent loop (the caller runs them).
         - cache_conversation: also cache the conversation so far, for loops whose history
@@ -131,7 +132,8 @@ class Gateway:
         - system_context / context_refs: extra system text (retrieved lessons, D-012) sent as
           a second cached block after the static prompt, and the lesson ids it came from,
           logged on the invocation. It's part of the counted input, so the budget check,
-          fit and HOLD cover it, and it's attributed as context labelled "lessons"."""
+          fit and HOLD cover it, and it's attributed as context labelled "lessons" (or
+          system_context_label, e.g. "memory" for the facts intake gets)."""
         route = self.routing.route(operation)
         output_config: dict[str, Any] = {"effort": route.effort}
         if output_format is not None:
@@ -171,7 +173,7 @@ class Gateway:
         try:
             pieces = list(context or [])
             if system_context:
-                pieces.append(("lessons", system_context))
+                pieces.append((system_context_label, system_context))
             attribution = self._attribution(prompt_name or operation, system, messages,
                                             pieces)
             attribution["context_refs"] = list(context_refs or [])
@@ -364,6 +366,7 @@ class Gateway:
                              stop_reason=inv.stop_reason, failure_reason=inv.failure_reason,
                              input_tokens=inv.input_tokens, output_tokens=inv.output_tokens,
                              cache_read_tokens=inv.cache_read_tokens,
+                             cache_creation_tokens=inv.cache_creation_tokens,
                              cost_usd=inv.actual_cost_usd, latency_ms=inv.latency_ms)
 
 

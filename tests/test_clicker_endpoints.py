@@ -130,7 +130,7 @@ def test_ask_with_a_screenshot_stores_only_its_hash(client, env):  # noqa: F811
 def test_ask_rejects_bad_images(client):  # noqa: F811
     c, _, holder = client
     holder["scripts"] = {}  # any model call would fail the test
-    assert _ask(c, image_base64=PNG_B64, image_media_type="image/gif").status_code == 400
+    assert _ask(c, image_base64=PNG_B64, image_media_type="image/bmp").status_code == 400
     assert _ask(c, image_base64=PNG_B64).status_code == 400
     assert _ask(c, image_media_type="image/png").status_code == 400
     assert _ask(c, image_base64="not base64!!", image_media_type="image/png").status_code == 400

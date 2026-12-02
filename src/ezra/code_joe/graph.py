@@ -252,7 +252,8 @@ def build_graph(ctx: Context, checkpointer: Any = None):
         env = _envelope(ctx, state["task_id"])
         try:
             run = build(gate.call, env, Plan(**state["plan"]), Path(state["worktree"]),
-                        feedback=state.get("builder_feedback", ""))
+                        feedback=state.get("builder_feedback", ""),
+                        on_tool=lambda d: store.log_event(env.task_id, "tool_call", **d))
         except _STOPPING as e:
             return {"stopped": [f"builder: {e}"], **gate.update()}
         store.log_event(env.task_id, "builder_done", turns=run.turns,
@@ -264,7 +265,8 @@ def build_graph(ctx: Context, checkpointer: Any = None):
         env = _envelope(ctx, state["task_id"])
         try:
             run = write_tests(gate.call, env, Plan(**state["plan"]), Path(state["worktree"]),
-                              feedback=state.get("tester_feedback", ""))
+                              feedback=state.get("tester_feedback", ""),
+                              on_tool=lambda d: store.log_event(env.task_id, "tool_call", **d))
         except _STOPPING as e:
             return {"stopped": [f"tester: {e}"], **gate.update()}
         store.log_event(env.task_id, "tester_done", turns=run.turns,
@@ -276,6 +278,7 @@ def build_graph(ctx: Context, checkpointer: Any = None):
             return {}
         env = _envelope(ctx, state["task_id"])
         wt = Path(state["worktree"])
+        store.log_event(env.task_id, "checks_started")
         pytest_run = run_pytest(wt, ctx.test_timeout)
         ruff_run = run_ruff(wt, ctx.test_timeout)
         acceptance = [c for c in pytest_run.cases if is_acceptance_case(c.name)]

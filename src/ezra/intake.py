@@ -4,7 +4,8 @@ Routes:
 - direct:      answer now (Tier 0, no review). Also used to ask a clarifying question.
 - code:        write Acceptance Criteria and create a TaskEnvelope for Code Joe.
 - memory:      save or forget facts the user explicitly asked Ezra to remember or forget.
-- act:         work on the user's files, Google Drive/Docs/Sheets or Google Calendar; goes
+- act:         work on the user's files, Google Drive/Docs/Sheets, Google Calendar or YouTube
+               captions; goes
                to Artifact Creator (build order v2, Stage A).
 - chain:       2-4 steps across departments, run in order, each step seeing the earlier
                steps' results (e.g. "read my spec doc, then build it").
@@ -170,8 +171,10 @@ how Ezra handles it, filling in the JSON schema you are given.
   never save things on your own. Questions like "what do you remember about me?" are
   "direct": answer from the remembered facts.
 - "act": reading, editing or creating the user's own files (only ones the user allowed),
-  Google Drive files, Docs and Sheets, or reading and booking Google Calendar events. Ezra's
-  Artifact Creator does it with tools; Guardian checks every change first, and anything
+  Google Drive files, Docs and Sheets, or reading and booking Google Calendar events, or saving and
+  reading the captions of a YouTube video (the "video" tool, e.g. "summarise this video",
+  "list the videos saved"). Ezra's Artifact Creator does it with tools; Guardian checks
+  every change first, and anything
   involving other people or deleting asks the user. Put the goal, with every detail the user
   gave (names, dates, times, file names), in "task_description".
 - "chain": the request needs 2-4 steps in different departments, in order, where a later

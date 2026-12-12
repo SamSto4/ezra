@@ -34,6 +34,8 @@ from ezra.artifact_creator.google_server import GoogleApi
 from ezra.artifact_creator.google_server import build_server as build_google_server
 from ezra.artifact_creator.hub import McpHub
 from ezra.artifact_creator.policy import McpConfig, load_mcp_config
+from ezra.artifact_creator.video_server import VideoService
+from ezra.artifact_creator.video_server import build_server as build_video_server
 from ezra.benchmarks import BenchmarkScore, ReferenceExample, load_examples
 from ezra.benchmarks import score as score_benchmark
 from ezra.code_joe.graph import Context, build_graph
@@ -104,6 +106,8 @@ def open_hub(files: FileService | None = None, config: McpConfig | None = None,
         elif server.kind == "builtin" and name == "google":
             auth = google or GoogleAuth()
             targets[name] = build_google_server(GoogleApi(auth.access_token))
+        elif server.kind == "builtin" and name == "video":
+            targets[name] = build_video_server(VideoService())
         elif server.auth == "google":
             targets[name] = http_transport(server.url or "", google or GoogleAuth())
     return McpHub(config, targets)

@@ -259,7 +259,8 @@ def test_turn_cap_never_reports_done(world, monkeypatch):
 
 def test_shipped_config_is_safe():
     cfg = load_mcp_config()
-    assert cfg.enabled().keys() == {"files"}  # Google stays off until you connect
+    # Google stays off until you connect; video was switched on by the user on 2026-12-12
+    assert cfg.enabled().keys() == {"files", "video"}
     assert cfg.classify("google", "create_event", {}) is ActionClass.WRITE
     assert cfg.classify("google", "create_event", {"attendees": ["a@b.c"]}) is ActionClass.ASK
     assert cfg.classify("google", "update_event", {"attendees": ["a@b.c"]}) is ActionClass.ASK

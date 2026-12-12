@@ -1034,6 +1034,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:  # pragma: no cover - long-runn
 def _cmd_mcp(args: argparse.Namespace) -> int:  # pragma: no cover - long-running server
     if args.server == "google":
         from ezra.artifact_creator.google_server import serve_stdio
+    elif args.server == "video":
+        from ezra.artifact_creator.video_server import serve_stdio
     else:
         from ezra.artifact_creator.files_server import serve_stdio
     serve_stdio()
@@ -1265,7 +1267,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.set_defaults(func=_cmd_serve)
 
     p_mcp = sub.add_parser("mcp", help="Run one of Ezra's MCP servers (for MCP clients)")
-    p_mcp.add_argument("server", choices=["files", "google"])
+    p_mcp.add_argument("server", choices=["files", "google", "video"])
     p_mcp.set_defaults(func=_cmd_mcp)
     return parser
 

@@ -49,3 +49,14 @@ servers:
       create_event:   {tool: get_event, id_arg: event_id, id_keys: [id]}
       update_event:   {tool: get_event, id_arg: event_id, id_keys: [id]}
       delete_event:   {tool: get_event, id_arg: event_id, id_keys: [id], expect_gone: true}
+
+  video:
+    kind: builtin            # Ezra's own ezra-video server: YouTube captions as plain-text notes
+    enabled: true            # switched on by the user 2026-12-12 (D-009: a new tool is their call).
+                             # Needs ~/Ezra/tools/watch-safe/watch_safe.py and its isolated
+                             # watch-skill install (docs/agent-workflow/06-watch-wrapper.md).
+    tools:
+      fetch_video: read      # saves public captions as text under ~/Ezra/knowledge/video
+      show_transcript: read
+      search_transcripts: read
+      list_videos: read

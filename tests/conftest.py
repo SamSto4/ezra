@@ -34,6 +34,13 @@ def _no_private_standards(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_private_privacy_list(tmp_path_factory, monkeypatch):
+    """Tests never read the user's real no-send list (.ezra/privacy.yaml)."""
+    monkeypatch.setenv("EZRA_PRIVACY_FILE",
+                       str(tmp_path_factory.mktemp("no_privacy") / "privacy.yaml"))
+
+
+@pytest.fixture(autouse=True)
 def _tests_start_with_memory_off(monkeypatch):
     """config/learning.yaml ships "lessons" (the user switched it on). Tests that don't ask
     for lessons must not trigger the learning calls, so core and experiment see "off"."""

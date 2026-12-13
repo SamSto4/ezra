@@ -28,6 +28,7 @@ from ezra.contracts import (
     TaskEnvelope,
     Verification,
 )
+from ezra.privacy import SendGuard
 
 PLAN_MAX_TOKENS = 12_000
 AGENT_MAX_TOKENS = 16_000
@@ -94,8 +95,12 @@ def interface_text(items: list[InterfaceItem]) -> str:
                      for i in items)
 
 
-def project_context(root: Path, include_acceptance: bool = False) -> str:
-    """Tracked text files of the project, capped. Small projects fit whole."""
+def project_context(root: Path, include_acceptance: bool = False,
+                    send_guard: SendGuard | None = None) -> str:
+    """Tracked text files of the project, capped. Small projects fit whole. Files on the
+    no-send list (config/privacy.yaml: .env, key files, your own paths) are named but their
+    text is left out, so it never reaches the model."""
+    send_guard = send_guard or SendGuard()
     # Tracked plus new untracked files, so Builder's new files are visible too.
     files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"],
                            cwd=root, capture_output=True, text=True,
@@ -105,6 +110,9 @@ def project_context(root: Path, include_acceptance: bool = False) -> str:
         if not include_acceptance and f.startswith(ACCEPTANCE_TEST_DIR + "/"):
             continue
         p = root / f
+        if send_guard.path_reason(p):
+            out.append(f"### {f}\n(not shown: on the no-send list)\n")
+            continue
         try:
             text = p.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -206,7 +214,7 @@ def build(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktree: Pat
         context.append(("fix_feedback", feedback))
     return run_agent(call, operation="builder.implement", department=Department.BUILDER,
                      system=BUILD_SYSTEM, user=user,
-                     tools=FileTools(worktree, Role.BUILDER, on_tool),
+                     tools=FileTools(worktree, Role.BUILDER, on_tool, SendGuard()),
                      max_turns=AGENT_MAX_TURNS, max_tokens=AGENT_MAX_TOKENS,
                      task_id=env.task_id, context=context)
 
@@ -242,7 +250,7 @@ def write_tests(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktre
         context.append(("fix_feedback", feedback))
     return run_agent(call, operation="tester.write_tests", department=Department.TESTER,
                      system=TEST_SYSTEM, user=user,
-                     tools=FileTools(worktree, Role.TESTER, on_tool),
+                     tools=FileTools(worktree, Role.TESTER, on_tool, SendGuard()),
                      max_turns=AGENT_MAX_TURNS, max_tokens=AGENT_MAX_TOKENS,
                      task_id=env.task_id, context=context)
 

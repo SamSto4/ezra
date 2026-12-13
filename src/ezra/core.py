@@ -75,6 +75,7 @@ from ezra.learner.retrieval import LessonProvider, lessons_for_query
 from ezra.learner.summary import SummaryOutcome, daily_summary
 from ezra.learner.usage import UsageReport, usage_report
 from ezra.pricing import load_pricing
+from ezra.privacy import SendGuard
 from ezra.references import PageRef
 from ezra.standards import StandardsProvider
 from ezra.store import Store
@@ -141,7 +142,8 @@ def act(store: Store, gateway: Gateway, request: str, hub_factory: Any = None,
     with _lease(store, env.task_id), hub:
         return run_artifact_task(store, gateway.call, hub, hub.config, env,
                                  Verifier(hub.config, hub, files), memory_context=context,
-                                 on_read=on_read, allowed_tools=allowed_tools)
+                                 on_read=on_read, allowed_tools=allowed_tools,
+                                 guard=SendGuard())
 
 
 # -- Ezra router v2 (Stage A4): one request in, the right department(s) out -------------
@@ -326,8 +328,9 @@ def _job_executor(store: Store, gateway: Gateway, job_id: str, hub_factory: Any 
 
 
 def _known_tool_names() -> set[str]:
-    """Every tool a plan may name: enabled servers in config/mcp.yaml, as "server__tool"."""
-    cfg = load_mcp_config()
+    """Every tool a plan may name, as "server__tool": the servers the hub would open (the
+    enabled ones in config/mcp.yaml, plus Google once you're signed in)."""
+    cfg = load_mcp_config().with_google(GoogleAuth().connected())  # same as open_hub
     return {f"{n}{SEP}{t}" for n, srv in cfg.enabled().items() for t in srv.tools}
 
 

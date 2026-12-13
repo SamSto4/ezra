@@ -1,0 +1,18 @@
+# What Ezra never sends to the model (the Anthropic API). Generic defaults only: your own paths,
+# Drive files and Docs go in .ezra/privacy.yaml, which is gitignored (the repo is public).
+# Both files are merged. Same keys as here.
+version: privacy-v1
+# Off switch for the whole guard. Leave it on.
+enabled: true
+# Local files whose names match are never read for the model, anywhere on disk (fnmatch).
+no_send_names: [".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*",
+                "*.kdbx", "credentials*.json", "client_secret*.json", "token.json"]
+# Local paths (globs, ~ allowed). A read, list or write inside any of them is refused.
+no_send_paths: ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/Library/Keychains/**"]
+# Google Drive file ids. A read of one is refused before it runs.
+no_send_google_ids: []
+# Words in a Google file's title. If a result mentions one, the whole result is withheld.
+no_send_title_words: []
+# Secrets that look like keys, tokens, passwords or card numbers are blanked in every tool
+# result before the model sees it (same filter Learner uses).
+redact_tool_results: true

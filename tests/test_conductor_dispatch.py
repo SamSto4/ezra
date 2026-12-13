@@ -69,3 +69,12 @@ def test_tool_outside_allowlist_is_refused_and_logged(world):
     refused = [e for e in world["store"].events_for_task(env.task_id)
                if e["kind"] == "tool_refused"]
     assert len(refused) == 1
+
+
+def test_plans_may_name_google_tools_once_you_are_signed_in(monkeypatch):
+    from ezra import core
+    monkeypatch.setattr(core.GoogleAuth, "connected", lambda self: False)
+    assert "google__get_file" not in core._known_tool_names()
+    monkeypatch.setattr(core.GoogleAuth, "connected", lambda self: True)
+    names = core._known_tool_names()
+    assert "google__get_file" in names and "files__read_file" in names

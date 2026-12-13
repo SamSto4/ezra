@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ezra.code_joe.workspace import ACCEPTANCE_TEST_DIR, PathGuard, Role
 from ezra.contracts import ModelInvocation
+from ezra.privacy import SendGuard
 
 MAX_READ_CHARS = 30_000
 MAX_LIST = 300
@@ -81,10 +82,14 @@ def tool_definitions() -> list[dict[str, Any]]:
 
 class FileTools:
     def __init__(self, root: Path, role: Role,
-                 on_call: Callable[[dict[str, Any]], None] | None = None):
+                 on_call: Callable[[dict[str, Any]], None] | None = None,
+                 send_guard: SendGuard | None = None):
         """on_call gets one small dict per tool call (tool, path, ok), for the trace and
-        the live map. It never sees file contents."""
+        the live map. It never sees file contents. `send_guard` refuses no-send files by
+        name or path (config/privacy.yaml). File text is never rewritten here: Builder writes
+        whole files, so a blanked spot would end up in your source."""
         self.on_call = on_call
+        self.send_guard = send_guard
         self.root = Path(root).resolve()
         self.guard = PathGuard(self.root, role)
         self.role = role
@@ -98,6 +103,11 @@ class FileTools:
             acc = ACCEPTANCE_TEST_DIR.casefold()
             return not (parts == acc or parts.startswith(acc + "/"))
         return True
+
+    def _private(self, target: Path) -> None:
+        why = self.send_guard.path_reason(target) if self.send_guard else None
+        if why:
+            raise PermissionError(f"{why}. It is never shown to the model")
 
     def run(self, name: str, raw_input: Any) -> tuple[str, bool]:
         """Returns (result text, is_error). Never raises for bad input or blocked paths."""
@@ -136,18 +146,21 @@ class FileTools:
         files = sorted(self.guard.relative(p) for p in target.rglob("*")
                        if p.is_file() and ".git" not in p.relative_to(self.root).parts
                        and "__pycache__" not in p.parts
-                       and self._readable(self.guard.relative(p)))
+                       and self._readable(self.guard.relative(p))
+                       and not (self.send_guard and self.send_guard.path_reason(p)))
         return "\n".join(files[:MAX_LIST]) or "(no files)"
 
     def _read(self, path: str) -> str:
         target = self.guard.check_read(path)
         if not self._readable(self.guard.relative(target)):
             raise PermissionError(f"{self.role} may not read {path}")
+        self._private(target)
         text = target.read_text(encoding="utf-8")
         return text if len(text) <= MAX_READ_CHARS else text[:MAX_READ_CHARS] + "\n…(cut)"
 
     def _write(self, path: str, content: str) -> str:
         target = self.guard.check_write(path)
+        self._private(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         rel = self.guard.relative(target)

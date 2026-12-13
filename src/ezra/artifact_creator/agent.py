@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -42,6 +42,7 @@ from ezra.contracts import (
 from ezra.guardian.actions import Decision, precheck
 from ezra.guardian.artifact_review import review_artifact
 from ezra.guardian.verdict import VerdictInput, build_review
+from ezra.privacy import SendGuard
 from ezra.store import Store
 
 OPERATION = "artifact.act"
@@ -178,7 +179,8 @@ def _reason_from(content: list[Any]) -> str:
 def run_artifact_task(store: Store, call: Callable[..., Any], hub: McpHub, config: McpConfig,
                       env: TaskEnvelope, verifier: Verifier, memory_context: str = "",
                       on_read: Callable[[str, str, str], Any] | None = None,
-                      allowed_tools: frozenset[str] | None = None) -> ArtifactOutcome:
+                      allowed_tools: frozenset[str] | None = None,
+                      guard: SendGuard | None = None) -> ArtifactOutcome:
     """on_read(server, tool, text) is told about everything read, for Learner (Stage B).
     `allowed_tools` (names like "files__read_file") limits this run to those tools: the model
     is only shown them, and a call to any other is refused in code and logged. None = all."""
@@ -221,7 +223,7 @@ def run_artifact_task(store: Store, call: Callable[..., Any], hub: McpHub, confi
             tool_calls += 1
             text, is_error = _handle(store, call, hub, config, env, block, reason,
                                      resp.truncated, receipts, pending, blocked, invocations,
-                                     remember_read, allowed_tools)
+                                     remember_read, allowed_tools, guard)
             results.append({"type": "tool_result", "tool_use_id": block.id, "content": text,
                             **({"is_error": True} if is_error else {})})
         messages.append({"role": "user", "content": results})
@@ -258,7 +260,8 @@ def run_artifact_task(store: Store, call: Callable[..., Any], hub: McpHub, confi
 
 
 def _handle(store, call, hub, config, env, block, reason, truncated, receipts, pending,
-            blocked, invocations, on_read=None, allowed_tools=None) -> tuple[str, bool]:
+            blocked, invocations, on_read=None, allowed_tools=None,
+            guard=None) -> tuple[str, bool]:
     if truncated:
         return "Your message was cut off, so this call was not run.", True
     server, tool = split_name(block.name)
@@ -269,6 +272,13 @@ def _handle(store, call, hub, config, env, block, reason, truncated, receipts, p
     args = block.input if isinstance(block.input, dict) else {}
     if not hub.has_tool(server, tool):
         return f"Unknown tool {block.name}.", True
+    if guard is not None:
+        why = guard.check_call(server, tool, args)
+        if why:
+            store.log_event(env.task_id, "send_refused", server=server, tool=tool)
+            blocked.append(f"{server}.{tool}: {why}")
+            return (f"Not run: {why}. Don't try to get at it another way; tell the user "
+                    "it is off limits."), True
     floor = config.classify(server, tool, args)
     check = precheck(call, request=env.description, agent_reason=reason, server=server,
                      tool=tool, args=args, floor=floor, task_id=env.task_id)
@@ -289,6 +299,12 @@ def _handle(store, call, hub, config, env, block, reason, truncated, receipts, p
         return (f"Not run yet: waiting for the user's approval ({rec.approval_id}). "
                 "Don't retry it."), False
     res = hub.call(server, tool, args)
+    if guard is not None and res.text and not res.is_error:
+        clean, note, data = guard.clean_result(server, tool, res.text, res.data,
+                                               write=floor is not ActionClass.READ)
+        if note:
+            store.log_event(env.task_id, "result_cleaned", server=server, tool=tool, note=note)
+            res = replace(res, text=clean, data=data)
     store.log_event(env.task_id, "action_run", server=server, tool=tool, error=res.is_error)
     if not res.is_error and floor is not ActionClass.READ:
         receipts.append(_receipt(server, tool, args, res))

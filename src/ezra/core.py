@@ -33,7 +33,7 @@ from ezra.artifact_creator.google_auth import GoogleAuth, http_transport
 from ezra.artifact_creator.google_server import GoogleApi
 from ezra.artifact_creator.google_server import build_server as build_google_server
 from ezra.artifact_creator.hub import McpHub
-from ezra.artifact_creator.policy import McpConfig, load_mcp_config
+from ezra.artifact_creator.policy import SEP, McpConfig, load_mcp_config
 from ezra.artifact_creator.video_server import VideoService
 from ezra.artifact_creator.video_server import build_server as build_video_server
 from ezra.benchmarks import BenchmarkScore, ReferenceExample, load_examples
@@ -118,8 +118,10 @@ def open_hub(files: FileService | None = None, config: McpConfig | None = None,
 
 
 def act(store: Store, gateway: Gateway, request: str, hub_factory: Any = None,
-        env: TaskEnvelope | None = None) -> ArtifactOutcome:
-    """Artifact Creator: do something with your files, Docs, Sheets or Calendar (Stage A)."""
+        env: TaskEnvelope | None = None,
+        allowed_tools: frozenset[str] | None = None) -> ArtifactOutcome:
+    """Artifact Creator: do something with your files, Docs, Sheets or Calendar (Stage A).
+    `allowed_tools` limits the run to those tool names (a job step's list); None = all."""
     if env is None:
         limits = gateway.limits
         env = TaskEnvelope(target_department=Department.ARTIFACT_CREATOR, description=request,
@@ -139,7 +141,7 @@ def act(store: Store, gateway: Gateway, request: str, hub_factory: Any = None,
     with _lease(store, env.task_id), hub:
         return run_artifact_task(store, gateway.call, hub, hub.config, env,
                                  Verifier(hub.config, hub, files), memory_context=context,
-                                 on_read=on_read)
+                                 on_read=on_read, allowed_tools=allowed_tools)
 
 
 # -- Ezra router v2 (Stage A4): one request in, the right department(s) out -------------
@@ -171,8 +173,9 @@ def _code_step(store: Store, gateway: Gateway, env: TaskEnvelope,
 
 
 def _act_step(store: Store, gateway: Gateway, env: TaskEnvelope,
-              hub_factory: Any) -> StepOutcome:
-    out = act(store, gateway, env.description, hub_factory=hub_factory, env=env)
+              hub_factory: Any, allowed_tools: frozenset[str] | None = None) -> StepOutcome:
+    out = act(store, gateway, env.description, hub_factory=hub_factory, env=env,
+              allowed_tools=allowed_tools)
     extra = "".join(f"\nWaiting for your yes: {a.summary} ({a.approval_id})"
                     for a in out.pending)
     return StepOutcome("act", env.description, env.task_id, str(out.status),
@@ -295,7 +298,8 @@ def _job_executor(store: Store, gateway: Gateway, job_id: str, hub_factory: Any 
                                description=description,
                                counters=LoopCounters.from_limits(limits), budget=budget)
             store.save_task(env)
-            res = _act_step(store, gateway, env, hub_factory)
+            res = _act_step(store, gateway, env, hub_factory,
+                            frozenset(step.tools) if step.tools else None)
         else:
             sub = ask(gateway, description)
             if sub.route is not Route.CODE or sub.envelope is None:
@@ -309,6 +313,12 @@ def _job_executor(store: Store, gateway: Gateway, job_id: str, hub_factory: Any 
     return execute
 
 
+def _known_tool_names() -> set[str]:
+    """Every tool a plan may name: enabled servers in config/mcp.yaml, as "server__tool"."""
+    cfg = load_mcp_config()
+    return {f"{n}{SEP}{t}" for n, srv in cfg.enabled().items() for t in srv.tools}
+
+
 def run_job(store: Store, gateway: Gateway, goal: str, budget_usd: float, *,
             hub_factory: Any = None, worktrees_dir: Path | None = None,
             checkpoint_path: Path | str = CHECKPOINT_PATH,
@@ -316,7 +326,8 @@ def run_job(store: Store, gateway: Gateway, goal: str, budget_usd: float, *,
     """Plan a goal into checkpointed steps, then run them. `plan_only` stops after the plan is
     made and saved (the plan call is the only spend), so you can read it first."""
     job_id = new_id("job")
-    plan = propose_plan(gateway, goal, budget_usd, job_id=job_id)
+    plan = propose_plan(gateway, goal, budget_usd, job_id=job_id,
+                        allowed_tools=_known_tool_names())
     store.save_job(plan.model_dump_json(), job_id, "planned", store.spend_for_task(job_id))
     if plan_only:
         return JobOutcome(job_id, "planned", store.spend_for_task(job_id), plan)

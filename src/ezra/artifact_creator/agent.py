@@ -177,9 +177,11 @@ def _reason_from(content: list[Any]) -> str:
 
 def run_artifact_task(store: Store, call: Callable[..., Any], hub: McpHub, config: McpConfig,
                       env: TaskEnvelope, verifier: Verifier, memory_context: str = "",
-                      on_read: Callable[[str, str, str], Any] | None = None
-                      ) -> ArtifactOutcome:
-    """on_read(server, tool, text) is told about everything read, for Learner (Stage B)."""
+                      on_read: Callable[[str, str, str], Any] | None = None,
+                      allowed_tools: frozenset[str] | None = None) -> ArtifactOutcome:
+    """on_read(server, tool, text) is told about everything read, for Learner (Stage B).
+    `allowed_tools` (names like "files__read_file") limits this run to those tools: the model
+    is only shown them, and a call to any other is refused in code and logged. None = all."""
     task_id = env.task_id
     store.set_task_status(task_id, TaskStatus.RUNNING)
     store.log_event(task_id, "step_start", step="artifact.act")
@@ -193,6 +195,8 @@ def run_artifact_task(store: Store, call: Callable[..., Any], hub: McpHub, confi
     blocked: list[str] = []
     reads: list[str] = []
     tools = hub.tool_definitions()
+    if allowed_tools is not None:
+        tools = [t for t in tools if t["name"] in allowed_tools]
 
     def remember_read(server: str, tool: str, text: str) -> None:
         reads.append(f"{server}.{tool}: {text[:1500]}")
@@ -217,7 +221,7 @@ def run_artifact_task(store: Store, call: Callable[..., Any], hub: McpHub, confi
             tool_calls += 1
             text, is_error = _handle(store, call, hub, config, env, block, reason,
                                      resp.truncated, receipts, pending, blocked, invocations,
-                                     remember_read)
+                                     remember_read, allowed_tools)
             results.append({"type": "tool_result", "tool_use_id": block.id, "content": text,
                             **({"is_error": True} if is_error else {})})
         messages.append({"role": "user", "content": results})
@@ -254,10 +258,14 @@ def run_artifact_task(store: Store, call: Callable[..., Any], hub: McpHub, confi
 
 
 def _handle(store, call, hub, config, env, block, reason, truncated, receipts, pending,
-            blocked, invocations, on_read=None) -> tuple[str, bool]:
+            blocked, invocations, on_read=None, allowed_tools=None) -> tuple[str, bool]:
     if truncated:
         return "Your message was cut off, so this call was not run.", True
     server, tool = split_name(block.name)
+    if allowed_tools is not None and block.name not in allowed_tools:
+        store.log_event(env.task_id, "tool_refused", server=server, tool=tool)
+        blocked.append(f"{server}.{tool}: not in this step's tool list")
+        return f"{block.name} is not one of the tools allowed for this step.", True
     args = block.input if isinstance(block.input, dict) else {}
     if not hub.has_tool(server, tool):
         return f"Unknown tool {block.name}.", True

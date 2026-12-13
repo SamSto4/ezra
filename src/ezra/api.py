@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -191,6 +192,12 @@ class NotePatch(BaseModel):
 class SuggestionBody(BaseModel):
     model_config = {"extra": "forbid"}
     key: str
+
+
+class ConductorJobBody(BaseModel):
+    goal: str
+    budget_usd: float = 2.0
+    confirmed_over_cap: bool = False  # your yes to a job budget above the per-task cap (D-009)
 
 
 class AnswerBody(BaseModel):
@@ -582,6 +589,64 @@ def create_app(open_store: Callable[[], Store] = core.open_store,
                          lambda s, gw: core.answer_hold(
                              s, gw, approval_id, body.approved,
                              extend_usd=body.extend_usd, **extra)).__dict__
+
+    # -- conductor jobs: a long goal as checkpointed steps (plan first, then your go) ------
+
+    def _job_view(store: Store, job_id: str) -> dict[str, Any]:
+        found = store.get_job(job_id)
+        if found is None:
+            raise HTTPException(404, f"No job '{job_id}'.")
+        plan_json, status, spent = found
+        plan = json.loads(plan_json)
+        return {"job_id": job_id, "status": status, "spent_usd": spent, "goal": plan["goal"],
+                "budget_usd": plan["budget_usd"], "steps": plan["steps"]}
+
+    @app.post("/api/conductor/jobs", status_code=201)
+    def conductor_plan(body: ConductorJobBody) -> dict[str, Any]:
+        """Plan a goal (one cheap model call). Nothing runs until you start it."""
+        limits = core.load_limits()
+        if body.budget_usd <= 0:
+            raise HTTPException(400, "The budget must be above zero.")
+        if body.budget_usd > limits.task_budget_usd and not body.confirmed_over_cap:
+            raise HTTPException(409, f"A job budget above ${limits.task_budget_usd:.2f} needs "
+                                     "your yes: send confirmed_over_cap once you've agreed.")
+        if body.budget_usd > limits.daily_budget_usd:
+            raise HTTPException(400, f"The daily cap is ${limits.daily_budget_usd:.2f}.")
+        store = open_store()
+        try:
+            out = core.run_job(store, open_gateway(store), body.goal, body.budget_usd,
+                               plan_only=True, **extra)
+            return _job_view(store, out.job_id)
+        except MissingCredentials as e:
+            raise HTTPException(503, str(e)) from e
+        except BudgetHold as hold:
+            raise HTTPException(409, {"hold": _dump(hold.approval)}) from hold
+        except (ModelRefusal, GatewayError, core.PlanError) as e:
+            raise HTTPException(502, str(e)) from e
+        finally:
+            store.close()
+
+    @app.get("/api/conductor/jobs/{job_id}")
+    def conductor_job(job_id: str) -> dict[str, Any]:
+        view = with_store(lambda s: _job_view(s, job_id))
+        running = jobs.get(job_id)
+        view["running"] = bool(running and running.state == "running")
+        view["error"] = running.error if running else None
+        return view
+
+    @app.post("/api/conductor/jobs/{job_id}/start", status_code=202)
+    def conductor_start(job_id: str) -> dict[str, Any]:
+        """Run (or resume) a planned job in the background. Watch it with
+        /api/events/stream?task_id=<job_id> or GET /api/conductor/jobs/<job_id>."""
+        view = with_store(lambda s: _job_view(s, job_id))
+        if view["status"] in ("done", "failed") and all(
+                st["status"] == "done" for st in view["steps"]):
+            raise HTTPException(409, "That job is already finished.")
+
+        def go(s: Store, gw: Gateway) -> Any:
+            res = core.resume_saved_job(s, gw, job_id, **extra)
+            return SimpleNamespace(outcome={"status": res.status, "spent_usd": res.spent_usd})
+        return start_job(job_id, "conductor", go).__dict__
 
     @app.get("/api/jobs/{task_id}")
     def job(task_id: str) -> dict[str, Any]:

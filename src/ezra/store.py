@@ -153,6 +153,13 @@ CREATE TABLE IF NOT EXISTS lesson_uses (
     created_at  TEXT NOT NULL,
     PRIMARY KEY (task_id, lesson_id, operation)
 );
+CREATE TABLE IF NOT EXISTS jobs (
+    job_id      TEXT PRIMARY KEY,
+    status      TEXT NOT NULL,
+    spent_usd   REAL NOT NULL,
+    updated_at  TEXT NOT NULL,
+    record      TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS plan_items (
     id          TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,
@@ -414,6 +421,20 @@ class Store(metaclass=_ThreadSafe):
         return row["text"] if row else None
 
     # -- trace events --------------------------------------------------------
+
+    def save_job(self, plan_json: str, job_id: str, status: str, spent_usd: float) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO jobs (job_id, status, spent_usd, updated_at, record) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(job_id) DO UPDATE SET status=excluded.status, "
+                "spent_usd=excluded.spent_usd, updated_at=excluded.updated_at, "
+                "record=excluded.record", (job_id, status, spent_usd, _ts(), plan_json))
+
+    def get_job(self, job_id: str) -> tuple[str, str, float] | None:
+        """(plan_json, status, spent_usd) or None."""
+        row = self.conn.execute("SELECT record, status, spent_usd FROM jobs WHERE job_id = ?",
+                                (job_id,)).fetchone()
+        return (row["record"], row["status"], row["spent_usd"]) if row else None
 
     def log_event(self, task_id: str | None, kind: str, **data: Any) -> None:
         with self.conn:

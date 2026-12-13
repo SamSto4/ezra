@@ -3,6 +3,7 @@
 version: phase1-static
 operations:
   ezra.intake:        {model: claude-sonnet-5-5, effort: medium}
+  conductor.plan:     {model: claude-opus-5-5,   effort: medium}
   code_joe.plan:      {model: claude-opus-5-5,   effort: medium}
   code_joe.adjudicate: {model: claude-opus-5-5,  effort: low}
   builder.implement:  {model: claude-sonnet-5-5, effort: medium}

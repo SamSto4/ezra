@@ -9,6 +9,7 @@ from pathlib import Path
 import anthropic
 
 from ezra import core, memory, planner, projects
+from ezra.conductor.plan import PlanError
 from ezra.contracts import AcceptanceCriterion, ModelInvocation
 from ezra.gateway import BudgetHold, GatewayError, MissingCredentials, ModelRefusal
 from ezra.intake import MAX_IMAGE_BYTES, Image, IntakeError, Route
@@ -301,6 +302,42 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return _run_guarded(lambda store, gw: core.run_task(
         store, gw, args.task_id, task_budget_usd=args.task_budget, on_step=_step,
         memory=args.memory), args.task_id)
+
+
+def _print_job(out) -> int:
+    print(f"Job {out.job_id}: {out.status} · spent ${out.spent_usd:.4f}")
+    for st in out.plan.steps:
+        dep = f" (after {', '.join(st.depends_on)})" if st.depends_on else ""
+        print(f"  [{st.status:7}] {st.step_id} · {st.department} · ${st.budget_usd:.2f}{dep}: "
+              f"{st.brief[:110]}")
+    if out.pending_approval:
+        print(f"Waiting for your yes: {out.pending_approval}  (ezra approvals)")
+    if out.status == "held":
+        print(f"Continue with: ezra job --resume {out.job_id}")
+    return EXIT_OK if out.status in ("done", "planned") else EXIT_ERROR
+
+
+def _cmd_job(args: argparse.Namespace) -> int:
+    store = core.open_store()
+    try:
+        gw = core.open_gateway(store)
+        if args.resume:
+            print(f"Resuming {args.resume}…", file=sys.stderr)
+            return _print_job(core.resume_saved_job(store, gw, args.resume))
+        if not args.goal:
+            print("Give a goal, or --resume JOB_ID.", file=sys.stderr)
+            return EXIT_ERROR
+        return _print_job(core.run_job(store, gw, args.goal, args.budget,
+                                       plan_only=args.plan_only))
+    except KeyboardInterrupt:
+        print("\nInterrupted. Finished steps are saved; use: ezra job --resume JOB_ID",
+              file=sys.stderr)
+        return EXIT_ERROR
+    except (core.RunError, PlanError, MissingCredentials) as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        store.close()
 
 
 def _cmd_review(args: argparse.Namespace) -> int:
@@ -1095,6 +1132,16 @@ def build_parser() -> argparse.ArgumentParser:
                        help="lessons: use and learn; frozen: use without learning "
                             "(default: config/learning.yaml)")
     p_run.set_defaults(func=_cmd_run)
+    p_job = sub.add_parser("job", help="Run a long goal as a plan of checkpointed steps")
+    p_job.add_argument("goal", nargs="?", help="What you want done")
+    p_job.add_argument("--budget", type=float, default=2.0,
+                       help="Most the whole job may spend, USD (default 2). Each step is still "
+                            "capped by the per-task limit; going over $2 per task or $8 per "
+                            "day needs your approval (D-009).")
+    p_job.add_argument("--plan-only", action="store_true",
+                       help="Make and save the plan, show it, run nothing")
+    p_job.add_argument("--resume", metavar="JOB_ID", help="Continue a job that stopped")
+    p_job.set_defaults(func=_cmd_job)
     p_rv = sub.add_parser("review", help="Give Guardian review to a task that never got one")
     p_rv.add_argument("task_id")
     p_rv.set_defaults(func=_cmd_review)

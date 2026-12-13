@@ -39,6 +39,8 @@ from ezra.artifact_creator.video_server import build_server as build_video_serve
 from ezra.benchmarks import BenchmarkScore, ReferenceExample, load_examples
 from ezra.benchmarks import score as score_benchmark
 from ezra.code_joe.graph import Context, build_graph
+from ezra.conductor.plan import propose_plan
+from ezra.conductor.runner import JobOutcome, StepResult, resume_job, run_job_plan
 from ezra.config import (
     DATA_DIR,
     PLAYGROUND_DIR,
@@ -263,6 +265,71 @@ def _route(store, gateway, intake, out, _ask, hub_factory, worktrees_dir,
                 break
         store.log_event(intake.request_id, "chain_finished", steps=len(out.steps),
                         stopped=out.stopped_reason)
+
+
+# -- Conductor: long jobs (docs/agent-workflow/03) -----------------------------------------
+
+
+@dataclass
+class JobResult:
+    outcome: JobOutcome
+    summaries: list[str]
+
+
+def _job_executor(store: Store, gateway: Gateway, job_id: str, hub_factory: Any = None,
+                  worktrees_dir: Path | None = None,
+                  checkpoint_path: Path | str = CHECKPOINT_PATH) -> Any:
+    """Sends one step to Code Joe or Artifact Creator, the same way a chain step is sent
+    (so every change is Guardian-checked and every Gateway cap applies). A step's budget can
+    never exceed the per-task cap in config/limits.yaml (D-009)."""
+    limits = gateway.limits
+
+    def execute(step: Any, earlier: list[str]) -> StepResult:
+        context = "".join(f"\n- {line}" for line in earlier)
+        description = (f"{step.brief}\n\nDone when: {step.finish_test}"
+                       + (f"\n\nEarlier steps:{context}" if earlier else ""))
+        cap = min(step.budget_usd, limits.task_budget_usd)
+        budget = Budget(task_limit_usd=cap, daily_limit_usd=limits.daily_budget_usd)
+        if step.department is Department.ARTIFACT_CREATOR:
+            env = TaskEnvelope(parent_task_id=job_id, target_department=step.department,
+                               description=description,
+                               counters=LoopCounters.from_limits(limits), budget=budget)
+            store.save_task(env)
+            res = _act_step(store, gateway, env, hub_factory)
+        else:
+            sub = ask(gateway, description)
+            if sub.route is not Route.CODE or sub.envelope is None:
+                return StepResult("failed", "couldn't turn this step into a coding task: "
+                                  + (sub.answer or sub.unsupported_reason)[:300], 0.0)
+            res = _code_step(store, gateway, sub.envelope, worktrees_dir, checkpoint_path)
+        cost = store.spend_for_task(res.task_id) if res.task_id else 0.0
+        status = {str(TaskStatus.DONE): "done", str(TaskStatus.HELD): "held"}.get(
+            res.status, "failed")
+        return StepResult(status, res.summary, cost)
+    return execute
+
+
+def run_job(store: Store, gateway: Gateway, goal: str, budget_usd: float, *,
+            hub_factory: Any = None, worktrees_dir: Path | None = None,
+            checkpoint_path: Path | str = CHECKPOINT_PATH,
+            plan_only: bool = False) -> JobOutcome:
+    """Plan a goal into checkpointed steps, then run them. `plan_only` stops after the plan is
+    made and saved (the plan call is the only spend), so you can read it first."""
+    job_id = new_id("job")
+    plan = propose_plan(gateway, goal, budget_usd, job_id=job_id)
+    store.save_job(plan.model_dump_json(), job_id, "planned", store.spend_for_task(job_id))
+    if plan_only:
+        return JobOutcome(job_id, "planned", store.spend_for_task(job_id), plan)
+    return run_job_plan(store, plan, _job_executor(store, gateway, job_id, hub_factory,
+                                                   worktrees_dir, checkpoint_path),
+                        spent_usd=store.spend_for_task(job_id))
+
+
+def resume_saved_job(store: Store, gateway: Gateway, job_id: str, *, hub_factory: Any = None,
+                     worktrees_dir: Path | None = None,
+                     checkpoint_path: Path | str = CHECKPOINT_PATH) -> JobOutcome:
+    return resume_job(store, job_id, _job_executor(store, gateway, job_id, hub_factory,
+                                                   worktrees_dir, checkpoint_path))
 
 
 def answer_action_approval(store: Store, approval: ApprovalRecord, approved: bool,

@@ -163,3 +163,11 @@ def test_cli_prints_why_a_step_did_not_finish(store, capsys):
     cli._print_job(JobOutcome("job_t1", "failed", 0.2, plan))
     out = capsys.readouterr().out
     assert "[failed " in out and "Stopped: entry point missing" in out
+
+
+def test_planner_prompt_names_the_files_code_joe_cannot_change():
+    from ezra.code_joe.workspace import TEST_CONFIG_ANYWHERE, TEST_CONFIG_AT_ROOT
+    from ezra.conductor.plan import PLAN_SYSTEM
+    for name in TEST_CONFIG_AT_ROOT | TEST_CONFIG_ANYWHERE:
+        assert name in PLAN_SYSTEM
+    assert "tests/acceptance/" in PLAN_SYSTEM

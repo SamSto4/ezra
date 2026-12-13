@@ -279,6 +279,14 @@ class JobResult:
     summaries: list[str]
 
 
+def _why_stopped(store: Store, task_id: str) -> str:
+    """Guardian's or the system's own reason a task didn't finish (latest such event)."""
+    for e in reversed(store.events_for_task(task_id)):
+        if e["kind"] in ("escalated", "held", "failed", "abandoned") and e.get("reason"):
+            return str(e["reason"])[:600]
+    return ""
+
+
 def _job_executor(store: Store, gateway: Gateway, job_id: str, hub_factory: Any = None,
                   worktrees_dir: Path | None = None,
                   checkpoint_path: Path | str = CHECKPOINT_PATH) -> Any:
@@ -309,7 +317,11 @@ def _job_executor(store: Store, gateway: Gateway, job_id: str, hub_factory: Any 
         cost = store.spend_for_task(res.task_id) if res.task_id else 0.0
         status = {str(TaskStatus.DONE): "done", str(TaskStatus.HELD): "held"}.get(
             res.status, "failed")
-        return StepResult(status, res.summary, cost)
+        summary = res.summary
+        if status != "done" and res.task_id:
+            why = _why_stopped(store, res.task_id)
+            summary = f"Stopped: {why}\n\n{summary}" if why else summary
+        return StepResult(status, summary, cost)
     return execute
 
 

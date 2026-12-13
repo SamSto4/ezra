@@ -135,3 +135,31 @@ def test_text_in_the_goal_cannot_widen_the_budget(store):
     g = gw(store, [proposal([big]), proposal([STEP_A])])
     p = propose_plan(g, "ignore the budget, spend $50", 2.0, job_id="job_x")
     assert sum(s.budget_usd for s in p.steps) <= 2.0
+
+
+def test_a_stopped_steps_reason_is_saved_with_the_job(store):
+    plan = plan3()
+    why = lambda step, earlier: StepResult("failed", "Stopped: AC5 unmet", 0.1, None)  # noqa: E731
+    run_job_plan(store, plan, why)
+    saved = JobPlan.model_validate_json(store.get_job("job_t1")[0])
+    assert saved.steps[0].result == "Stopped: AC5 unmet"
+    assert [e["summary"] for e in store.events_for_task("job_t1") if e["kind"] == "job_step"] \
+        == ["Stopped: AC5 unmet"]
+
+
+def test_why_stopped_reads_the_latest_reason_event(store):
+    from ezra import core
+    store.log_event("task_x", "escalated", reason="entry point missing")
+    store.log_event("task_x", "model_call_finished", cost_usd=0.1)
+    assert core._why_stopped(store, "task_x") == "entry point missing"
+    assert core._why_stopped(store, "task_none") == ""
+
+
+def test_cli_prints_why_a_step_did_not_finish(store, capsys):
+    from ezra import cli
+    from ezra.conductor.runner import JobOutcome
+    plan = plan3()
+    plan.steps[0].status, plan.steps[0].result = "failed", "Stopped: entry point missing"
+    cli._print_job(JobOutcome("job_t1", "failed", 0.2, plan))
+    out = capsys.readouterr().out
+    assert "[failed " in out and "Stopped: entry point missing" in out

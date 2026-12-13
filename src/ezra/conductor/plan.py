@@ -31,6 +31,7 @@ class Step(BaseModel):
     finish_test: str
     budget_usd: float = Field(ge=0)
     status: StepStatus = "pending"
+    result: str = ""  # what the step reported (and why it stopped, if it did)
 
 
 class JobPlan(BaseModel):

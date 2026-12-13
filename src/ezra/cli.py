@@ -310,6 +310,8 @@ def _print_job(out) -> int:
         dep = f" (after {', '.join(st.depends_on)})" if st.depends_on else ""
         print(f"  [{st.status:7}] {st.step_id} · {st.department} · ${st.budget_usd:.2f}{dep}: "
               f"{st.brief[:110]}")
+        if st.result and st.status != "done":
+            print("      " + st.result.strip().replace("\n", "\n      ")[:1200])
     if out.pending_approval:
         print(f"Waiting for your yes: {out.pending_approval}  (ezra approvals)")
     if out.status == "held":

@@ -63,9 +63,10 @@ def run_job_plan(store: Store, plan: JobPlan, execute: Execute, spent_usd: float
         result = execute(step, list(earlier))  # a crash here leaves "running"; resume re-runs it
         spent_usd += result.cost_usd
         step.status = result.status
+        step.result = result.summary[:2000]
         earlier.append(f"{step.step_id}: {result.summary}")
         store.log_event(plan.job_id, "job_step", step=step.step_id, status=result.status,
-                        cost=round(result.cost_usd, 6))
+                        cost=round(result.cost_usd, 6), summary=result.summary[:500])
         _save(store, plan, "running", spent_usd)
         if result.status != "done":
             status = "held" if result.status == "held" else "failed"

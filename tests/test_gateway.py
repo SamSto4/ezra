@@ -271,10 +271,11 @@ def test_fit_never_goes_below_a_quarter_of_the_request(store):
 
 
 def test_fit_uses_the_daily_cap_too(store):
-    _spend(store, 9.95)  # today, no task: $0.05 left of the $10 day
+    _spend(store, 7.95)  # today, no task: $0.05 left of the $8 day (config/limits.yaml)
     client = FakeClient()
     call(gateway(store, client), max_tokens=8000)
-    assert client.messages.stream_calls[0]["max_tokens"] == 4975
+    # float rounding on the $8 day can land one token either side
+    assert abs(client.messages.stream_calls[0]["max_tokens"] - 4975) <= 1
 
 
 # -- attribution (M6) ----------------------------------------------------------------

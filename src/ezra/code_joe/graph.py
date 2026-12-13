@@ -67,6 +67,7 @@ from ezra.guardian.tier1 import criterion_pattern, is_acceptance_case, run_tier1
 from ezra.guardian.tier2 import run_tier2
 from ezra.guardian.verdict import VerdictInput, build_review
 from ezra.learner.retrieval import LessonProvider
+from ezra.standards import StandardsProvider
 from ezra.store import Store
 
 
@@ -102,6 +103,7 @@ class Context:
     worktrees_dir: Path
     test_timeout: int
     lessons: LessonProvider | None = None  # progressive learning (D-012)
+    standards: StandardsProvider | None = None  # the user's Standards (Phase 1, step 2)
 
 
 class Stopped(Exception):
@@ -151,6 +153,12 @@ class _Gate:
         return {"budget_extra_task": self.added_task, "budget_extra_day": self.added_day}
 
     def call(self, **kwargs: Any) -> Any:
+        if self.ctx.standards is not None:
+            # Standards apply on every run, whatever the learning arm: they are the user's
+            # rules, not something learned. Own cached block, counted like any other input.
+            text, refs = self.ctx.standards.for_call(self.state["task_id"], kwargs["operation"])
+            if text:
+                kwargs = {**kwargs, "standards_context": text, "standards_refs": refs}
         if self.ctx.lessons is not None and self.state.get("memory") in ("lessons", "frozen"):
             # Lessons ride as a second cached system block. They're counted in the input,
             # so the budget check, fit and HOLD below cover them like any other token.

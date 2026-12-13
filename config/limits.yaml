@@ -5,5 +5,5 @@ internal_iteration_cap: 2
 internal_iteration_cap_after_revise: 1
 correction_cycle_limit: 1
 task_budget_usd: 2.0
-daily_budget_usd: 10.0
+daily_budget_usd: 8.0
 test_timeout_seconds: 120

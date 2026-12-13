@@ -4,10 +4,13 @@ Standards are Ezra's durable, reusable rules for how the user wants things done 
 This folder holds their **format**. The user's actual Standards are personal, so they live in
 `standards/private/`, which is gitignored and never leaves this machine (D-013).
 
-**Ezra doesn't enforce these files yet.** Under D-008 the Standards library is built from evidence
-in Phase 3. Until it's wired in, Standards here are a record. The only thing that reads them is
-the format check, `ezra bench standard <file>` (see [docs/benchmarks.md](../docs/benchmarks.md)),
-which takes its required fields and sections from the template.
+**Standards now reach the agents' prompts (Phase 1, step 2).** `src/ezra/standards.py` loads the
+files in `standards/private/`, picks the ones that apply to Code Joe, Builder and Tester (by
+`applies_to`, status and project), and sends them as their own cached system block, highest
+severity first, within a token cap. Guardian never receives them. `config/standards.yaml` is the
+switch: `enabled`, which statuses count (`draft` is included until Guardian validation exists),
+and the cap. Each use is logged as a `standards_injected` event and shows in `ezra trace -v`.
+The format check is still `ezra bench standard <file>` (see [docs/benchmarks.md](../docs/benchmarks.md)).
 
 ## Layout
 

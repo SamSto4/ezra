@@ -27,6 +27,27 @@ def envelope(criteria: list[AcceptanceCriterion], task_id: str = "task_test01") 
                         budget=Budget(task_limit_usd=2.0, daily_limit_usd=10.0))
 
 
+@pytest.fixture(autouse=True)
+def _no_private_standards(tmp_path_factory, monkeypatch):
+    """Tests never read the user's real Standards: they point at an empty folder."""
+    monkeypatch.setenv("EZRA_STANDARDS_DIR", str(tmp_path_factory.mktemp("no_standards")))
+
+
+@pytest.fixture(autouse=True)
+def _tests_start_with_memory_off(monkeypatch):
+    """config/learning.yaml ships "lessons" (the user switched it on). Tests that don't ask
+    for lessons must not trigger the learning calls, so core and experiment see "off"."""
+    import ezra.core
+    import ezra.experiment
+    from ezra.config import load_learning
+
+    def off(*a, **k):
+        return load_learning(*a, **k).model_copy(update={"memory": "off"})
+
+    monkeypatch.setattr(ezra.core, "load_learning", off)
+    monkeypatch.setattr(ezra.experiment, "load_learning", off)
+
+
 @pytest.fixture
 def git_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"

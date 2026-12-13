@@ -1,0 +1,13 @@
+# Standards in the agents' prompts (Phase 1, step 2). Standards are the user's own rules in
+# standards/private/ (D-013). This file only controls how they reach the prompts.
+version: standards-v1
+# Off switch. With false, no Standards are sent and prompts are exactly as before.
+enabled: true
+# Which Standards count. Guardian validation (D-006) doesn't exist yet, so `draft` Standards
+# the user confirmed are included on purpose; remove `draft` to use only validated ones.
+include_status: [draft, active]
+# Prompts that receive Standards. Guardian never does: the judge stays independent.
+inject_into: [code_joe.plan, builder.implement, tester.write_tests]
+# Upper bound on Standards text per prompt, estimated at 4 characters per token. The
+# highest severity comes first, so the lowest-severity ones are the first to be left out.
+token_cap: 700

@@ -118,7 +118,9 @@ class Gateway:
              context: list[tuple[str, str]] | None = None,
              system_context: str | None = None,
              context_refs: list[str] | None = None,
-             system_context_label: str = "lessons") -> GatewayResponse:
+             system_context_label: str = "lessons",
+             standards_context: str | None = None,
+             standards_refs: list[str] | None = None) -> GatewayResponse:
         """One model call. Optional knobs:
         - tools: client tools for an agent loop (the caller runs them).
         - cache_conversation: also cache the conversation so far, for loops whose history
@@ -133,7 +135,11 @@ class Gateway:
           a second cached block after the static prompt, and the lesson ids it came from,
           logged on the invocation. It's part of the counted input, so the budget check,
           fit and HOLD cover it, and it's attributed as context labelled "lessons" (or
-          system_context_label, e.g. "memory" for the facts intake gets)."""
+          system_context_label, e.g. "memory" for the facts intake gets).
+        - standards_context / standards_refs: the user's Standards (src/ezra/standards.py), a
+          cached system block of their own between the static prompt and the lessons, with
+          the Standard ids logged next to the lesson ids. Counted and attributed like the
+          lessons, under the label "standards"."""
         route = self.routing.route(operation)
         output_config: dict[str, Any] = {"effort": route.effort}
         if output_format is not None:
@@ -141,6 +147,10 @@ class Gateway:
         # Static system prompt marked for caching. Prompts under the model's minimum
         # (512 tokens) simply don't cache; that costs nothing extra.
         system_blocks = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        if standards_context:
+            # Its own breakpoint: it changes only when the user edits a Standard.
+            system_blocks.append({"type": "text", "text": standards_context,
+                                  "cache_control": {"type": "ephemeral"}})
         if system_context:
             # Its own breakpoint: the static prompt still caches when the lessons change.
             system_blocks.append({"type": "text", "text": system_context,
@@ -172,11 +182,13 @@ class Gateway:
                                  effort=output_config["effort"], worst_case_usd=round(worst, 6))
         try:
             pieces = list(context or [])
+            if standards_context:
+                pieces.append(("standards", standards_context))
             if system_context:
                 pieces.append((system_context_label, system_context))
             attribution = self._attribution(prompt_name or operation, system, messages,
                                             pieces)
-            attribution["context_refs"] = list(context_refs or [])
+            attribution["context_refs"] = list(standards_refs or []) + list(context_refs or [])
             return self._call_reserved(shared, route, operation, department, task_id,
                                        input_tokens, max_tokens, worst, attribution)
         finally:

@@ -389,8 +389,9 @@ def test_learning_is_once_per_finished_task(store, project, tmp_path):
     assert "only finished tasks" in core.learn(store, gw, unfinished.task_id, ON).skipped
 
 
-def test_default_config_keeps_memory_off():
-    assert load_learning().memory == "off"
+def test_shipped_config_learns_from_tasks():
+    """Switched on by the user (Phase 1, step 3). Experiment arms set memory themselves."""
+    assert load_learning().memory == "lessons"
 
 
 # -- CLI -------------------------------------------------------------------------------------

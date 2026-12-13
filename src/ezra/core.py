@@ -47,6 +47,7 @@ from ezra.config import (
     load_learning,
     load_limits,
     load_routing,
+    load_standards_config,
 )
 from ezra.contracts import (
     ApprovalRecord,
@@ -73,6 +74,7 @@ from ezra.learner.summary import SummaryOutcome, daily_summary
 from ezra.learner.usage import UsageReport, usage_report
 from ezra.pricing import load_pricing
 from ezra.references import PageRef
+from ezra.standards import StandardsProvider
 from ezra.store import Store
 from ezra.trace import Trace, build_trace
 
@@ -466,7 +468,8 @@ def _graph(store: Store, gateway: Gateway, checkpoint_path: Path | str,
     conn = sqlite3.connect(str(checkpoint_path), check_same_thread=False)
     ctx = Context(store=store, gateway=gateway, worktrees_dir=worktrees_dir or WORKTREES_DIR,
                   test_timeout=gateway.limits.test_timeout_seconds,
-                  lessons=LessonProvider(store, learning or load_learning()))
+                  lessons=LessonProvider(store, learning or load_learning()),
+                  standards=StandardsProvider(store, load_standards_config()))
     return build_graph(ctx, SqliteSaver(conn)), conn
 
 

@@ -9,6 +9,8 @@ from mcp.client.client import Client
 
 from ezra.artifact_creator.google_server import GoogleApi, GoogleApiError, build_server
 
+SHEET_MIME = "application/vnd.google-apps.spreadsheet"
+
 DOC = "application/vnd.google-apps.document"
 
 
@@ -33,6 +35,9 @@ class FakeGoogle:
         if p.endswith("/files/d1") or p.endswith("/files/new1"):
             return httpx2.Response(200, json={"id": p.rsplit("/", 1)[1], "name": "Spec",
                                               "mimeType": DOC})
+        if p.endswith("/files/s1"):
+            return httpx2.Response(200, json={"id": "s1", "name": "Budget", "parents": ["f1"],
+                                              "mimeType": SHEET_MIME})
         if p.endswith("/files/img"):
             return httpx2.Response(200, json={"id": "img", "name": "a.png",
                                               "mimeType": "image/png"})
@@ -136,7 +141,8 @@ def test_replace_needs_exactly_one_match(google):
 
 def test_sheets_read_update_append(google):
     _, api = google
-    assert api.read_range("s1", "Sheet1!A1:B2")["values"] == [["a", "1"]]
+    got = api.read_range("s1", "Sheet1!A1:B2")
+    assert got["values"] == [["a", "1"]] and got["name"] == "Budget"  # the guard sees the title
     assert api.update_range("s1", "Sheet1!A1:B1", [["x", "2"]])["cells"] == 2
     assert api.append_rows("s1", "Sheet1!A:B", [["y", "3"]])["rows"] == 1
 
@@ -158,11 +164,26 @@ def test_update_and_delete_event(google):
     call(api, "create_event", {"summary": "Gym", "start": "2026-12-01T07:00:00Z",
                                "end": "2026-12-01T08:00:00Z"})
     err, upd = call(api, "update_event", {"event_id": "e1", "summary": "Gym (legs)"})
-    assert upd["summary"] == "Gym (legs)"
+    # the receipt names only what changed; the event's other details stay out of it
+    assert upd == {"id": "e1", "action": "update_event", "changed": ["summary"]}
+    assert api.get_event("e1")["summary"] == "Gym (legs)"
     err, _ = call(api, "update_event", {"event_id": "e1"})
     assert err  # nothing to change
     call(api, "delete_event", {"event_id": "e1"})
     assert api.get_event("e1")["status"] == "cancelled"
+
+
+def test_an_id_or_range_cannot_point_the_request_at_another_file(google):
+    from ezra.artifact_creator.google_server import _part, _values
+    for sheet, rng in (("./s9", "Sheet1!A1"), ("s1", "../../s9/values/Sheet1!A1")):
+        raw = httpx2.Request("GET", _values(sheet, rng)).url.raw_path  # as sent on the wire
+        # /v4/spreadsheets/<id>/values/<range>: still five parts, none of them a ./ or ../
+        assert raw.count(b"/") == 5 and b"/../" not in raw and b"/./" not in raw, raw
+    assert _part("./s9") == ".%2Fs9"
+    _, api = google
+    for bad in (".", ".."):
+        with pytest.raises(GoogleApiError, match="valid"):
+            api.get_file(bad)
 
 
 def test_google_errors_come_back_plainly(google):

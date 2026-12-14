@@ -382,10 +382,12 @@ def _print_artifact(out) -> int:
 def _cmd_act(args: argparse.Namespace) -> int:
     from ezra.artifact_creator.google_auth import GoogleAuthError
     from ezra.artifact_creator.hub import HubError
+    from ezra.privacy import PrivacyConfigError
     store = core.open_store()
     try:
         return _print_artifact(core.act(store, core.open_gateway(store), " ".join(args.request)))
-    except (core.RunError, MissingCredentials, HubError, GoogleAuthError) as e:
+    except (core.RunError, MissingCredentials, HubError, GoogleAuthError,
+            PrivacyConfigError) as e:
         print(str(e), file=sys.stderr)
         return EXIT_ERROR
     finally:
@@ -1323,7 +1325,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    from ezra.privacy import PrivacyConfigError
+    try:
+        return args.func(args)
+    except PrivacyConfigError as e:  # a settings mistake: say which, no traceback
+        print(f"Privacy settings: {e}", file=sys.stderr)
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":

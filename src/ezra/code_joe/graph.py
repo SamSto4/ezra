@@ -42,7 +42,14 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from ezra.code_joe.agents import Plan, adjudicate, build, make_plan, write_tests
+from ezra.code_joe.agents import (
+    Plan,
+    adjudicate,
+    build,
+    make_plan,
+    send_guard_for,
+    write_tests,
+)
 from ezra.code_joe.sandbox import run_pytest, run_ruff
 from ezra.code_joe.tools import AgentError
 from ezra.code_joe.workspace import Worktree, changed_files, commit_all, create_worktree
@@ -67,6 +74,7 @@ from ezra.guardian.tier1 import criterion_pattern, is_acceptance_case, run_tier1
 from ezra.guardian.tier2 import run_tier2
 from ezra.guardian.verdict import VerdictInput, build_review
 from ezra.learner.retrieval import LessonProvider
+from ezra.privacy import SendGuard
 from ezra.standards import StandardsProvider
 from ezra.store import Store
 
@@ -202,6 +210,15 @@ def _envelope(ctx: Context, task_id: str) -> TaskEnvelope:
     return found[0]
 
 
+def _scrubbed(run: CommandRun, guard: SendGuard, worktree: Path) -> CommandRun:
+    """Check output as the model may see it (adjudicate, Builder's fix notes, Guardian):
+    secrets and values from no-send files blanked. A failing test can print what it read."""
+    return run.model_copy(update={
+        "output_excerpt": guard.scrub(run.output_excerpt, worktree),
+        "cases": [c.model_copy(update={"message": guard.scrub(c.message, worktree)})
+                  for c in run.cases]})
+
+
 def _failure_report(pytest_run: CommandRun, ruff_run: CommandRun, failed: list,
                     missing: list[str]) -> str:
     report = "\n".join(f"- {c.outcome}: {c.name}\n{c.message[-1200:]}" for c in failed)
@@ -287,8 +304,9 @@ def build_graph(ctx: Context, checkpointer: Any = None):
         env = _envelope(ctx, state["task_id"])
         wt = Path(state["worktree"])
         store.log_event(env.task_id, "checks_started")
-        pytest_run = run_pytest(wt, ctx.test_timeout)
-        ruff_run = run_ruff(wt, ctx.test_timeout)
+        guard = send_guard_for(env, wt)
+        pytest_run = _scrubbed(run_pytest(wt, ctx.test_timeout), guard, wt)
+        ruff_run = _scrubbed(run_ruff(wt, ctx.test_timeout), guard, wt)
         acceptance = [c for c in pytest_run.cases if is_acceptance_case(c.name)]
         missing = [c.id for c in env.acceptance_criteria
                    if c.verification is Verification.TEST

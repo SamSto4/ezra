@@ -299,8 +299,9 @@ def _handle(store, call, hub, config, env, block, reason, truncated, receipts, p
         return (f"Not run yet: waiting for the user's approval ({rec.approval_id}). "
                 "Don't retry it."), False
     res = hub.call(server, tool, args)
-    if guard is not None and res.text and not res.is_error:
-        clean, note, data = guard.clean_result(server, tool, res.text, res.data,
+    if guard is not None and res.text:  # errors too: a tool's error can quote what it read
+        clean, note, data = guard.clean_result(server, tool, res.text,
+                                               None if res.is_error else res.data,
                                                write=floor is not ActionClass.READ)
         if note:
             store.log_event(env.task_id, "result_cleaned", server=server, tool=tool, note=note)

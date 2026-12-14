@@ -4,11 +4,19 @@
 version: privacy-v1
 # Off switch for the whole guard. Leave it on.
 enabled: true
-# Local files whose names match are never read for the model, anywhere on disk (fnmatch).
-no_send_names: [".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*",
-                "*.kdbx", "credentials*.json", "client_secret*.json", "token.json"]
-# Local paths (globs, ~ allowed). A read, list or write inside any of them is refused.
-no_send_paths: ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/Library/Keychains/**"]
+# Local file or folder names. Anything with a matching name, or inside a folder with one, is
+# never read, listed or written for the model, anywhere on disk (fnmatch, case ignored).
+# Templates (.env.example, .env.sample, .env.template, .env.dist) are not caught by .env.*.
+no_send_names: [".env", ".env.*", ".envrc", ".dev.vars", ".npmrc", ".pypirc", ".netrc",
+                ".pgpass", ".git-credentials", "*.pem", "*.key", "*.p12", "*.pfx", "*.p8",
+                "*.jks", "*.keystore", "*.ppk", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*",
+                "*.kdbx", "credentials*.json", "client_secret*.json", "service-account*.json",
+                "token.json", "secrets.y*ml", "*.tfvars", "*.tfstate*"]
+# Local paths: start with ~/ or /, or write **/name/** for a folder with that name anywhere.
+# A read, list or write inside any of them is refused.
+no_send_paths: ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/Library/Keychains/**",
+                "~/.docker/**", "~/.kube/**", "~/.azure/**", "~/.config/gcloud/**",
+                "~/.config/gh/**", "~/.password-store/**"]
 # Google Drive file ids. A read of one is refused before it runs.
 no_send_google_ids: []
 # Words in a Google file's title. If a result mentions one, the whole result is withheld.

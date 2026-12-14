@@ -48,6 +48,7 @@ from ezra.contracts import (
 )
 from ezra.gateway import Gateway
 from ezra.memory import FactsBlock
+from ezra.privacy import SendGuard
 from ezra.references import PageRef
 
 OPERATION = "ezra.intake"
@@ -248,12 +249,17 @@ def project_summary(project: Path) -> str:
     """Tracked files plus the public top-level functions and classes of Python modules.
     Small, so it goes in every request without a big token cost."""
     try:
-        files = subprocess.run(["git", "ls-files"], cwd=project, capture_output=True,
-                               text=True, check=True).stdout.splitlines()
+        files = [f for f in subprocess.run(["git", "ls-files", "-z"], cwd=project,
+                                           capture_output=True, text=True,
+                                           check=True).stdout.split("\0") if f]
     except (OSError, subprocess.CalledProcessError):
         return NO_PROJECT
+    guard = SendGuard()
     lines = [f"Project: {project.name}", "Files:"]
     for f in files:
+        if guard.path_reason(project / f):
+            lines.append(f"- {f} (not shown: on the no-send list)")
+            continue
         lines.append(f"- {f}")
         if f.endswith(".py") and not f.startswith("tests/"):
             try:
@@ -267,8 +273,17 @@ def project_summary(project: Path) -> str:
                         lines.append(f"    class {node.name}")
                         continue
                     ret = f" -> {ast.unparse(node.returns)}" if node.returns else ""
-                    lines.append(f"    def {node.name}({ast.unparse(node.args)}){ret}")
+                    lines.append(f"    def {node.name}({_signature(node.args)}){ret}")
     return "\n".join(lines)
+
+
+def _signature(args: ast.arguments) -> str:
+    """A function's parameters without their default values: intake needs the shape of the
+    code, and a default can be a real value (an account number, a password)."""
+    bare = ast.arguments(posonlyargs=args.posonlyargs, args=args.args, vararg=args.vararg,
+                         kwonlyargs=args.kwonlyargs, kw_defaults=[None] * len(args.kwonlyargs),
+                         kwarg=args.kwarg, defaults=[])
+    return ast.unparse(bare)
 
 
 # -- an attached screenshot ----------------------------------------------------------

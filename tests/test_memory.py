@@ -61,8 +61,9 @@ def review(*approves):
 def test_secrets_are_redacted_and_screen_text_is_never_kept(mem):
     assert has_secret("my key is sk-ant-abcdefghijklmnopqrstuvwxyz")
     assert "sk-ant" not in redact("use sk-ant-abcdefghijklmnopqrstuvwxyz please")
-    oid = mem.observe("password: hunter2 and I like tea")
-    assert "hunter2" not in mem.pending()[0].text and oid
+    # a secret is blanked to the end of its line (a passphrase can be several words)
+    oid = mem.observe("password: hunter2 horse\nI like tea")
+    assert "hunter2" not in mem.pending()[0].text and "tea" in mem.pending()[0].text and oid
     assert mem.observe("anything on screen", channel="screen") is None
     with pytest.raises(MemoryError, match="secret"):
         mem.add("API key = AKIAABCDEFGHIJKLMNOP")

@@ -102,9 +102,10 @@ def project_context(root: Path, include_acceptance: bool = False,
     text is left out, so it never reaches the model."""
     send_guard = send_guard or SendGuard()
     # Tracked plus new untracked files, so Builder's new files are visible too.
-    files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"],
-                           cwd=root, capture_output=True, text=True,
-                           check=True).stdout.splitlines()
+    # -z: names as they are (accents included), not C-quoted.
+    files = [f for f in subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=root, capture_output=True, text=True, check=True).stdout.split("\0") if f]
     out, used = [], 0
     for f in files:
         if not include_acceptance and f.startswith(ACCEPTANCE_TEST_DIR + "/"):
@@ -156,9 +157,15 @@ named test_<topic>.py.
 """
 
 
+def send_guard_for(env: TaskEnvelope, worktree: Path) -> SendGuard:
+    """The no-send guard for this task's worktree: rules written for the original project
+    apply to its copy too."""
+    return SendGuard().for_copy(worktree, env.project_ref)
+
+
 def make_plan(call: Callable[..., Any], env: TaskEnvelope, worktree: Path
               ) -> tuple[Plan, list[ModelInvocation]]:
-    files = project_context(worktree)
+    files = project_context(worktree, send_guard=send_guard_for(env, worktree))
     user = (f"## Task\n{env.description}\n\n## Acceptance criteria\n"
             f"{criteria_text(env.acceptance_criteria)}\n\n## Constraints\n"
             + _constraints(env) + f"\n\n## Project files\n{files}")
@@ -214,7 +221,8 @@ def build(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktree: Pat
         context.append(("fix_feedback", feedback))
     return run_agent(call, operation="builder.implement", department=Department.BUILDER,
                      system=BUILD_SYSTEM, user=user,
-                     tools=FileTools(worktree, Role.BUILDER, on_tool, SendGuard()),
+                     tools=FileTools(worktree, Role.BUILDER, on_tool,
+                                     send_guard_for(env, worktree)),
                      max_turns=AGENT_MAX_TURNS, max_tokens=AGENT_MAX_TOKENS,
                      task_id=env.task_id, context=context)
 
@@ -250,7 +258,8 @@ def write_tests(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktre
         context.append(("fix_feedback", feedback))
     return run_agent(call, operation="tester.write_tests", department=Department.TESTER,
                      system=TEST_SYSTEM, user=user,
-                     tools=FileTools(worktree, Role.TESTER, on_tool, SendGuard()),
+                     tools=FileTools(worktree, Role.TESTER, on_tool,
+                                     send_guard_for(env, worktree)),
                      max_turns=AGENT_MAX_TURNS, max_tokens=AGENT_MAX_TOKENS,
                      task_id=env.task_id, context=context)
 
@@ -271,7 +280,8 @@ empty.
 
 def adjudicate(call: Callable[..., Any], env: TaskEnvelope, plan: Plan, worktree: Path,
                failures: str) -> tuple[Adjudication, list[ModelInvocation]]:
-    files = project_context(worktree, include_acceptance=True)
+    files = project_context(worktree, include_acceptance=True,
+                            send_guard=send_guard_for(env, worktree))
     user = (f"## Acceptance criteria\n{criteria_text(env.acceptance_criteria)}\n\n"
             f"## Interface spec\n{interface_text(plan.interface)}\n\n## Failing checks\n"
             f"{failures}\n\n## Project files now\n{files}")

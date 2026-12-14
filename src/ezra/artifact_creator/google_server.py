@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 import httpx2
 from mcp.server.mcpserver import MCPServer
@@ -43,6 +44,18 @@ INSTRUCTIONS = (
 
 class GoogleApiError(Exception):
     pass
+
+
+def _part(value: str, safe: str = "") -> str:
+    """One piece of a URL path, encoded, so an id or range like `./x` or `../../x` can't make
+    the request reach a different file than the one named (the send guard checks names)."""
+    if value in ("", ".", ".."):
+        raise GoogleApiError(f"{value!r} isn't a valid id or range")
+    return quote(value, safe=safe)
+
+
+def _values(sheet_id: str, range_: str) -> str:
+    return f"{SHEETS}/spreadsheets/{_part(sheet_id)}/values/{_part(range_, safe='!:$')}"
 
 
 class GoogleApi:
@@ -78,18 +91,19 @@ class GoogleApi:
         return self._req("GET", f"{DRIVE}/files", params=params).get("files", [])
 
     def get_file(self, file_id: str) -> dict:
-        return self._req("GET", f"{DRIVE}/files/{file_id}", params={"fields": FILE_FIELDS})
+        return self._req("GET", f"{DRIVE}/files/{_part(file_id)}", params={"fields": FILE_FIELDS})
 
     def read_file(self, file_id: str) -> dict:
         meta = self.get_file(file_id)
         mime = meta.get("mimeType", "")
         if mime in EXPORTS:
-            text = self._req("GET", f"{DRIVE}/files/{file_id}/export",
+            text = self._req("GET", f"{DRIVE}/files/{_part(file_id)}/export",
                              params={"mimeType": EXPORTS[mime]}, raw=True)
         elif mime.startswith("text/") or mime in {"application/json", "text/csv"}:
-            text = self._req("GET", f"{DRIVE}/files/{file_id}", params={"alt": "media"}, raw=True)
+            text = self._req("GET", f"{DRIVE}/files/{_part(file_id)}",
+                             params={"alt": "media"}, raw=True)
         else:
-            raise GoogleApiError(f"{meta.get('name')} is {mime}; only text-like files are read")
+            raise GoogleApiError(f"this file is {mime}; only text-like files are read")
         cut = len(text) > MAX_TEXT
         return {**meta, "text": text[:MAX_TEXT] + ("\n…(cut)" if cut else "")}
 
@@ -97,18 +111,18 @@ class GoogleApi:
     def create_doc(self, title: str, text: str) -> dict:
         doc = self._req("POST", f"{DOCS}/documents", body={"title": title})
         if text:
-            self._req("POST", f"{DOCS}/documents/{doc['documentId']}:batchUpdate", body={
+            self._req("POST", f"{DOCS}/documents/{_part(doc['documentId'])}:batchUpdate", body={
                 "requests": [{"insertText": {"location": {"index": 1}, "text": text}}]})
         return {"id": doc["documentId"], "title": title, "action": "create_doc"}
 
     def _doc_end(self, doc_id: str) -> int:
-        doc = self._req("GET", f"{DOCS}/documents/{doc_id}", params={"fields": "body"})
+        doc = self._req("GET", f"{DOCS}/documents/{_part(doc_id)}", params={"fields": "body"})
         content = doc.get("body", {}).get("content", [])
         return max((c.get("endIndex", 1) for c in content), default=1)
 
     def append_to_doc(self, doc_id: str, text: str) -> dict:
         end = self._doc_end(doc_id)
-        self._req("POST", f"{DOCS}/documents/{doc_id}:batchUpdate", body={
+        self._req("POST", f"{DOCS}/documents/{_part(doc_id)}:batchUpdate", body={
             "requests": [{"insertText": {"location": {"index": max(1, end - 1)},
                                          "text": text}}]})
         return {"id": doc_id, "action": "append_to_doc", "chars": len(text)}
@@ -119,7 +133,7 @@ class GoogleApi:
         if count != 1:
             raise GoogleApiError(f"The text to replace was found {count} times; it must "
                                  "appear exactly once")
-        res = self._req("POST", f"{DOCS}/documents/{doc_id}:batchUpdate", body={
+        res = self._req("POST", f"{DOCS}/documents/{_part(doc_id)}:batchUpdate", body={
             "requests": [{"replaceAllText": {"containsText": {"text": old_text,
                                                               "matchCase": True},
                                              "replaceText": new_text}}]})
@@ -129,17 +143,20 @@ class GoogleApi:
 
     # ---- Sheets ------------------------------------------------------------------------
     def read_range(self, sheet_id: str, range_: str) -> dict:
-        res = self._req("GET", f"{SHEETS}/spreadsheets/{sheet_id}/values/{range_}")
-        return {"id": sheet_id, "range": res.get("range", range_), "values": res.get("values", [])}
+        # The file's name and folders come along, so the send guard can see what was read.
+        meta = self.get_file(sheet_id)
+        res = self._req("GET", _values(sheet_id, range_))
+        return {"id": sheet_id, "name": meta.get("name", ""), "parents": meta.get("parents", []),
+                "range": res.get("range", range_), "values": res.get("values", [])}
 
     def update_range(self, sheet_id: str, range_: str, values: list[list[Any]]) -> dict:
-        res = self._req("PUT", f"{SHEETS}/spreadsheets/{sheet_id}/values/{range_}",
+        res = self._req("PUT", _values(sheet_id, range_),
                         params={"valueInputOption": "USER_ENTERED"}, body={"values": values})
         return {"id": sheet_id, "action": "update_range", "range": res.get("updatedRange"),
                 "cells": res.get("updatedCells", 0)}
 
     def append_rows(self, sheet_id: str, range_: str, values: list[list[Any]]) -> dict:
-        res = self._req("POST", f"{SHEETS}/spreadsheets/{sheet_id}/values/{range_}:append",
+        res = self._req("POST", f"{_values(sheet_id, range_)}:append",
                         params={"valueInputOption": "USER_ENTERED",
                                 "insertDataOption": "INSERT_ROWS"}, body={"values": values})
         upd = res.get("updates", {})
@@ -156,7 +173,7 @@ class GoogleApi:
                 .get("items", [])]
 
     def get_event(self, event_id: str) -> dict:
-        return _event(self._req("GET", f"{CAL}/events/{event_id}"))
+        return _event(self._req("GET", f"{CAL}/events/{_part(event_id)}"))
 
     def create_event(self, body: dict, notify: bool) -> dict:
         res = self._req("POST", f"{CAL}/events", body=body,
@@ -164,12 +181,15 @@ class GoogleApi:
         return {**_event(res), "action": "create_event"}
 
     def update_event(self, event_id: str, patch: dict, notify: bool) -> dict:
-        res = self._req("PATCH", f"{CAL}/events/{event_id}", body=patch,
+        res = self._req("PATCH", f"{CAL}/events/{_part(event_id)}", body=patch,
                         params={"sendUpdates": "all" if notify else "none"})
-        return {**_event(res), "action": "update_event"}
+        # Only what was changed: the event's other details may be on the no-send list, and
+        # Guardian's check reads the event back by id.
+        return {"id": res.get("id", event_id), "action": "update_event",
+                "changed": sorted(patch)}
 
     def delete_event(self, event_id: str) -> dict:
-        self._req("DELETE", f"{CAL}/events/{event_id}", params={"sendUpdates": "all"})
+        self._req("DELETE", f"{CAL}/events/{_part(event_id)}", params={"sendUpdates": "all"})
         return {"id": event_id, "action": "delete_event"}
 
 
